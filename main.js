@@ -28,7 +28,7 @@ import { playSound, setThrust, stopAllSounds, stopAllExcept } from './sounds.js'
 import { font, loadFonts } from './fonts.js';
 import { rankTarget, rankLine } from './rank.js';
 import {
-  Fx, StarField, Clouds, drawExhaust, airDensity, renderSun, renderSky,
+  Fx, StarField, Clouds, drawExhaust, plumeSize, airDensity, renderSun, renderSky,
 } from './effects.js';
 import { crashReason, tiltOff, CAPTURE_HALF_PX } from './crash.js';
 import {
@@ -49,6 +49,8 @@ import {
 const PI_ON_180 = Math.PI / 180;
 // this is ground level, this is the point where the Starship collides and explodes
 const GROUND_LEVEL = 100;
+// Ground under the launch mount's legs: where the plume splashes and billows.
+const PAD_FLOOR_Y = GROUND_LEVEL + 215;
 const LAUNCH_COUNTDOWN_MS = 5000; // first launch of a session (player-started)
 const QUICK_COUNTDOWN_MS = 2000; // retry after a full restart (starts by itself)
 const TUTORIAL_KEY = 'tutorialDone'; // first-run controls overlay finished
@@ -235,8 +237,11 @@ function renderJoystick(game, engineFiring) {
   ctx.globalAlpha = stickVis * (0.6 + 0.4 * stickActive);
   // base: dark glass disc with a rim and a thrust chevron at the top
   const bg = ctx.createRadialGradient(cx, cy, R * 0.2, cx, cy, R);
-  bg.addColorStop(0, 'rgba(10, 18, 34, 0.18)');
-  bg.addColorStop(1, 'rgba(10, 18, 34, 0.42)');
+  // lighter glass while the engine fires so the plume (which runs right
+  // under the stick on a phone) still reads through it
+  const glass = engineFiring ? 0.45 : 1;
+  bg.addColorStop(0, `rgba(10, 18, 34, ${0.18 * glass})`);
+  bg.addColorStop(1, `rgba(10, 18, 34, ${0.42 * glass})`);
   ctx.fillStyle = bg;
   ctx.beginPath();
   ctx.arc(cx, cy, R, 0, Math.PI * 2);
@@ -268,6 +273,7 @@ function renderJoystick(game, engineFiring) {
   }
   const tr = R * 0.42;
   if (engineFiring) {
+    ctx.globalAlpha *= 0.7; // let the plume show through the thumb a little
     ctx.shadowColor = 'rgba(255, 150, 40, 0.95)';
     ctx.shadowBlur = 16;
   }
@@ -1348,15 +1354,13 @@ class Game {
   // Ease each vehicle's flame toward its throttle; emit exhaust smoke in the
   // lower atmosphere and a ground billow near the pad (both capped in Fx).
   updateExhaust(deltaTime, engineFiring) {
-    let target = 1;
+    let target = 1; // keyboard: full thrust
     const ja = this.input.joystickAngle;
-    if (!(this.input.KeyW || this.input.ArrowUp || this.input.Space) && ja !== null && ja !== undefined
+    if (!(this.input.KeyW || this.input.Space) && Input.MouseDown && ja !== null && ja !== undefined
       && Number.isFinite(Input.x)) {
-      // stick: more displacement, longer flame
+      // stick (it also sets ArrowUp when pushed up): more displacement, longer flame
       const d = Math.hypot(Input.x - joystickCenter.x, Input.y - joystickCenter.y) / joystickRadius;
-      target = 0.55 + 0.45 * Math.min(1, d);
-    } else if (this.input.ArrowUp && Number.isFinite(this.input.thrustAmplification) && Input.MouseDown) {
-      target = Math.min(1, 0.6 + this.input.thrustAmplification * 0.5);
+      target = 0.35 + 0.65 * Math.min(1, d);
     }
     [this.shipFull, this.shipTop, this.shipBottom].forEach((sh) => {
       const want = engineFiring && sh === this.objective.controlShip ? target : 0;
@@ -1366,17 +1370,28 @@ class Game {
       if (throttle < 0.3 || !this.launched) return;
       const air = airDensity(sh.y);
       const back = (sh.rotation + 180) * PI_ON_180;
-      const len = sh.image.height * (2.9 - 1.5 * (1 - air)) * throttle;
+      const kind = this.plumeKind(sh);
+      const { len, D } = plumeSize(sh, kind, throttle, air);
+      // billowing smoke along the tail of the plume, only low in the atmosphere
+      const low = Math.max(0, Math.min(1, (air - 0.55) / 0.35));
+      if (low > 0 && Math.random() < deltaTime * 45 * low * throttle) {
+        const at = sh.image.width * 0.48 + len * (0.35 + Math.random() * 0.65);
+        this.fx.exhaustSmoke(sh.x + Math.cos(back) * at, sh.y + Math.sin(back) * at, back, low, D / 40);
+      }
       const nx = sh.x + Math.cos(back) * (sh.image.width * 0.48 + len);
       const ny = sh.y + Math.sin(back) * (sh.image.width * 0.48 + len);
-      if (air > 0.25 && Math.random() < deltaTime * 40 * air * throttle) {
-        this.fx.exhaustSmoke(nx, ny, back, air);
-      }
-      const groundY = GROUND_LEVEL + 160;
+      const groundY = PAD_FLOOR_Y;
       if (ny > groundY - 400 && Math.random() < deltaTime * 30 * throttle) {
         this.fx.groundBillow(nx, groundY, Math.min(1, (ny - (groundY - 400)) / 300));
       }
     });
+  }
+
+  // Plume style per vehicle (see PLUME_KIND in effects.js).
+  plumeKind(sh) {
+    if (sh === this.shipBottom) return 'booster';
+    if (sh === this.shipTop) return 'ship';
+    return 'full';
   }
 
   formatTime(ms) {
@@ -1653,7 +1668,7 @@ class Game {
     // Exhaust flames (additive, on top of the hulls), then smoke/debris/fire {
     [this.shipFull, this.shipTop, this.shipBottom].forEach((sh) => {
       const throttle = this.throttles.get(sh) || 0;
-      if (throttle > 0.03) drawExhaust(ctx, this.Camera, sh, throttle, airDensity(sh.y), now);
+      if (throttle > 0.03) drawExhaust(ctx, this.Camera, sh, throttle, airDensity(sh.y), now, this.plumeKind(sh), PAD_FLOOR_Y);
     });
     this.fx.render(ctx, this.Camera, window.innerWidth, window.innerHeight);
     // near clouds pass in front of the vehicle (speed cue)

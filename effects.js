@@ -1,5 +1,5 @@
 /* eslint-disable max-classes-per-file */
-// Visual effects: exhaust flames, explosions (flash, debris, shockwave,
+// Visual effects: launch plumes, explosions (flash, debris, shockwave,
 // smoke), landing dust, soft star field, parallax clouds and the sun.
 // Everything is drawn in CSS px with the caller's dpr transform in place.
 // Particle counts are capped per kind to stay cheap on phones.
@@ -30,6 +30,7 @@ const SPRITE_STOPS = {
   spark: [[0, 'rgba(255,255,255,1)'], [0.3, 'rgba(255,200,90,0.8)'], [1, 'rgba(255,120,0,0)']],
   smokeDark: [[0, 'rgba(70,66,62,0.9)'], [0.6, 'rgba(60,58,55,0.45)'], [1, 'rgba(50,50,50,0)']],
   smokeLight: [[0, 'rgba(240,238,232,0.85)'], [0.6, 'rgba(225,222,215,0.4)'], [1, 'rgba(220,220,220,0)']],
+  smokeGrey: [[0, 'rgba(176,172,166,0.85)'], [0.6, 'rgba(160,157,152,0.4)'], [1, 'rgba(150,150,150,0)']],
   dust: [[0, 'rgba(205,180,140,0.9)'], [0.6, 'rgba(190,165,125,0.4)'], [1, 'rgba(180,160,120,0)']],
   star: [[0, 'rgba(255,255,255,1)'], [0.25, 'rgba(230,240,255,0.7)'], [1, 'rgba(200,220,255,0)']],
   sunGlow: [[0, 'rgba(255,240,190,0.75)'], [0.35, 'rgba(255,210,120,0.28)'], [1, 'rgba(255,190,90,0)']],
@@ -71,18 +72,21 @@ export class Fx {
     return { x: rand(-1, 1) * this.shake, y: rand(-1, 1) * this.shake };
   }
 
-  // Exhaust smoke puff at the flame tip (only called in thick air).
-  exhaustSmoke(x, y, dirRad, density) {
+  // Billowing grey/white smoke puff around the plume tail (low atmosphere only).
+  exhaustSmoke(x, y, dirRad, density, size = 1) {
+    const sp = rand(40, 130);
+    const side = rand(-1, 1);
     this.spawn('smoke', {
-      x: x + rand(-6, 6),
-      y: y + rand(-6, 6),
-      vx: Math.cos(dirRad) * rand(80, 160) + rand(-25, 25),
-      vy: Math.sin(dirRad) * rand(80, 160) + rand(-25, 25),
-      r: rand(8, 14),
-      grow: rand(30, 50),
-      life: rand(0.9, 1.5),
-      alpha: 0.4 * density,
-      tone: 'smokeLight',
+      x: x + Math.cos(dirRad + Math.PI / 2) * side * 10 * size,
+      y: y + Math.sin(dirRad + Math.PI / 2) * side * 10 * size,
+      vx: Math.cos(dirRad) * sp + rand(-35, 35),
+      vy: Math.sin(dirRad) * sp + rand(-35, 35) - 15,
+      r: rand(10, 18) * size,
+      grow: rand(38, 70) * size,
+      life: rand(1.3, 2.3),
+      alpha: rand(0.45, 0.7) * density,
+      tone: Math.random() < 0.35 ? 'smokeGrey' : 'smokeLight',
+      drag: 1.6,
     });
   }
 
@@ -324,50 +328,186 @@ export function nozzle(ship) {
   return { x: ship.x + Math.cos(back) * d, y: ship.y + Math.sin(back) * d, dir: back };
 }
 
-// Gradient flame cone from the nozzle. Length follows `throttle` (0–1);
-// in vacuum the flame is shorter and wider with a bigger soft glow.
-export function drawExhaust(ctx, cam, ship, throttle, air, now) {
-  if (throttle < 0.03 || !ship.image || !ship.image.width) return;
-  const h = ship.image.height;
-  const n = nozzle(ship);
+// --- Launch plume -----------------------------------------------------------
+// Built once as small offscreen sprites (per-pixel, a few ms at startup) and
+// then only stretched/rotated with drawImage each frame: ~5 draws per vehicle,
+// no per-frame gradients, no extra particles. Sprite x runs from the nozzle
+// (u = 0) to the tail (u = 1), y across the plume (v = -1..1).
+const clamp01 = (x) => Math.min(1, Math.max(0, x));
+const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const lerp = (a, b, k) => a + (b - a) * k;
+function pixelSprite(key, w, h, fn) {
+  if (sprites[key]) return sprites[key];
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const g = c.getContext('2d');
+  const img = g.createImageData(w, h);
+  const d = img.data;
+  for (let y = 0; y < h; y += 1) {
+    const v = ((y + 0.5) / h) * 2 - 1;
+    for (let x = 0; x < w; x += 1) {
+      const px = fn((x + 0.5) / w, v);
+      const i = (y * w + x) * 4;
+      [d[i], d[i + 1], d[i + 2]] = px;
+      d[i + 3] = Math.round(255 * clamp01(px[3]));
+    }
+  }
+  g.putImageData(img, 0, 0);
+  sprites[key] = c;
+  return c;
+}
+// colour ramp by "heat": white-hot -> yellow -> orange -> pale peach
+const HEAT = [[0, [255, 196, 150]], [0.3, [255, 138, 38]], [0.58, [255, 196, 70]], [0.8, [255, 236, 170]], [1, [255, 253, 244]]];
+function heatRgb(t) {
+  for (let i = 1; i < HEAT.length; i += 1) {
+    if (t <= HEAT[i][0]) {
+      const [a, ca] = HEAT[i - 1];
+      const [b, cb] = HEAT[i];
+      const k = (t - a) / (b - a);
+      return [lerp(ca[0], cb[0], k), lerp(ca[1], cb[1], k), lerp(ca[2], cb[2], k)];
+    }
+  }
+  return HEAT[HEAT.length - 1][1];
+}
+const PLUME = {
+  // dense orange-yellow column, softer and paler towards the tail and edges
+  body: () => pixelSprite('plumeBody', 256, 64, (u, v) => {
+    const w = (0.6 + 0.4 * Math.sqrt(u)) * (u > 0.85 ? Math.sqrt(Math.max(0, 1 - ((u - 0.85) / 0.15) ** 2)) : 1);
+    if (w <= 0) return [0, 0, 0, 0];
+    const r = Math.abs(v) / w;
+    const soft = 0.14 + 0.6 * u;
+    const edge = 1 - smooth(1 - soft, 1, r);
+    const along = 1 - smooth(0.5, 1, u) ** 1.2;
+    const heat = clamp01((1 - u) ** 1.5 * (1 - 0.65 * r * r) + 0.12);
+    const col = heatRgb(heat);
+    // paler, cooler and more translucent at the tail and edges
+    const pale = clamp01(u * 0.9 + r * 0.4 - 0.35);
+    return [lerp(col[0], 250, pale), lerp(col[1], 214, pale), lerp(col[2], 182, pale), (1 - 0.4 * u) * edge * along];
+  }),
+  // white-hot core near the nozzles with faint shock diamonds
+  core: () => pixelSprite('plumeCore', 128, 32, (u, v) => {
+    const w = 0.62 * (1 - u) ** 0.7 + 0.05;
+    const r = Math.abs(v) / w;
+    const diamonds = 0.82 + 0.18 * Math.cos(u * Math.PI * 2 * 4.5) ** 2;
+    const a = (1 - smooth(0.35, 1, r)) * (1 - smooth(0.25, 1, u)) * diamonds;
+    return [255, lerp(255, 232, u), lerp(250, 170, u), a];
+  }),
+  // wide soft translucent haze around and beyond the column
+  haze: () => pixelSprite('plumeHaze', 128, 48, (u, v) => {
+    const w = 0.3 + 0.7 * Math.sqrt(u);
+    const r = Math.abs(v) / w;
+    const a = 0.65 * (1 - smooth(0, 1, r)) ** 1.5 * smooth(0, 0.12, u) * (1 - smooth(0.4, 1, u));
+    return [lerp(255, 236, u), lerp(205, 226, u), lerp(150, 214, u), a];
+  }),
+  // vacuum: short, wide, faint bell (additive)
+  vac: () => pixelSprite('plumeVac', 128, 64, (u, v) => {
+    const w = 0.22 + 0.78 * (1 - (1 - u) ** 2.5);
+    const r = Math.abs(v) / w;
+    const a = 0.95 * (1 - smooth(0.1, 1, r)) * (1 - u) ** 1.15 * smooth(0, 0.04, u);
+    const hot = clamp01((1 - u) ** 3 * (1 - r));
+    return [lerp(255, 255, hot), lerp(160, 240, hot), lerp(130, 215, hot), a];
+  }),
+};
+
+// Per-vehicle plume size: engine-cluster width as a fraction of the sprite
+// height and length in cluster widths. The booster (33 engines) is biggest.
+const PLUME_KIND = {
+  full: { d: 0.52, len: 11 },
+  booster: { d: 0.88, len: 12 },
+  ship: { d: 0.42, len: 6.5 },
+};
+
+// Plume geometry for a vehicle; also used to place exhaust smoke at the tail.
+export function plumeSize(ship, kind, throttle, air) {
+  const k = PLUME_KIND[kind] || PLUME_KIND.full;
+  const D = ship.image.height * k.d;
+  const t = 0.3 + 0.7 * throttle; // length scales with thrust
   const vac = 1 - air;
-  const flick = 0.9 + 0.07 * Math.sin(now * 0.047) * Math.sin(now * 0.031) + 0.06 * Math.random();
-  const len = h * (2.9 - 1.5 * vac) * throttle * flick;
-  const half = h * (0.24 + 0.2 * vac);
+  return {
+    D,
+    len: D * lerp(k.len, 4.2, vac ** 0.7) * t,
+    width: D * lerp(1.6, 3.8, vac),
+  };
+}
+
+// Launch plume from the nozzle. Atmosphere: long dense orange-yellow column
+// with a white-hot core and pale translucent haze. Vacuum: shorter, wider,
+// fainter additive glow. Drawn in the vehicle's frame so it follows rotation.
+export function drawExhaust(ctx, cam, ship, throttle, air, now, kind = 'full', groundY = Infinity) {
+  if (throttle < 0.03 || !ship.image || !ship.image.width) return;
+  const n = nozzle(ship);
+  const { D, len, width } = plumeSize(ship, kind, throttle, air);
+  const atm = smooth(0.05, 0.6, air); // body/haze weight; vacuum glow gets the rest
+  const vac = 1 - atm;
+  const bright = 0.55 + 0.45 * throttle;
+  // subtle flicker: two slow sines plus a little noise
+  const flick = 1 + 0.05 * Math.sin(now * 0.041) * Math.sin(now * 0.027 + 1) + 0.035 * (Math.random() - 0.5);
+  const wob = 1 + 0.04 * Math.sin(now * 0.033 + 2) + 0.02 * (Math.random() - 0.5);
+  const L = len * flick;
+  // Where the plume would reach the ground (pad): clip it there and splash
+  // sideways instead of drawing through the ground.
+  const down = Math.sin(n.dir);
+  const hit = down > 0.2 ? (groundY - n.y) / down : Infinity;
+  const splash = hit < L * 1.1 ? Math.min(1, (L * 1.1 - Math.max(0, hit)) / (L * 0.6)) : 0;
+  ctx.save();
+  if (splash > 0) {
+    ctx.beginPath();
+    ctx.rect(-1e4, -1e4, 2e4, groundY + cam.y + 1e4);
+    ctx.clip();
+  }
   ctx.save();
   ctx.translate(n.x + cam.x, n.y + cam.y);
   ctx.rotate(n.dir);
+  const x0 = -D * 0.05; // tuck a hair under the engine skirt
+  if (atm > 0.01) {
+    // soft haze: further and wider than the column (normal blend so it reads on a bright sky)
+    const hw = width * 2.1 * wob;
+    ctx.globalAlpha = atm * bright * 0.8;
+    ctx.drawImage(PLUME.haze(), x0, -hw / 2, L * 1.35, hw);
+    // dense column
+    const bw = width * wob;
+    ctx.globalAlpha = Math.min(1, (0.25 + 0.75 * atm) * bright * 1.05);
+    ctx.drawImage(PLUME.body(), x0, -bw / 2, L, bw);
+  }
   ctx.globalCompositeOperation = 'lighter';
-  // nozzle glow
-  const gs = h * (1.2 + 1.4 * vac) * (0.6 + 0.4 * throttle);
-  ctx.globalAlpha = 0.55 + 0.25 * vac;
-  ctx.drawImage(sprite('fire'), -gs / 2, -gs / 2, gs, gs);
-  ctx.globalAlpha = 1;
-  // outer flame
-  let g = ctx.createLinearGradient(0, 0, len, 0);
-  g.addColorStop(0, 'rgba(255,250,235,0.95)');
-  g.addColorStop(0.18, 'rgba(255,224,120,0.85)');
-  g.addColorStop(0.5, `rgba(255,140,40,${0.55 - 0.2 * vac})`);
-  g.addColorStop(1, 'rgba(255,70,10,0)');
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.moveTo(0, -half);
-  ctx.quadraticCurveTo(len * 0.35, -half * (1.2 + 0.6 * vac), len, 0);
-  ctx.quadraticCurveTo(len * 0.35, half * (1.2 + 0.6 * vac), 0, half);
-  ctx.closePath();
-  ctx.fill();
-  // white-hot core
-  const cl = len * 0.42;
-  g = ctx.createLinearGradient(0, 0, cl, 0);
-  g.addColorStop(0, 'rgba(255,255,255,0.95)');
-  g.addColorStop(1, 'rgba(255,240,200,0)');
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.moveTo(0, -half * 0.5);
-  ctx.quadraticCurveTo(cl * 0.4, -half * 0.55, cl, 0);
-  ctx.quadraticCurveTo(cl * 0.4, half * 0.55, 0, half * 0.5);
-  ctx.closePath();
-  ctx.fill();
+  if (vac > 0.01) {
+    const vw = width * wob;
+    ctx.globalAlpha = vac * bright;
+    ctx.drawImage(PLUME.vac(), x0, -vw / 2, L * 1.1, vw);
+  }
+  // white-hot core at the nozzles
+  const cl = Math.min(L * 0.45, D * (1.6 + 2.6 * throttle * atm + 0.6 * throttle));
+  const cw = D * (0.95 + 0.25 * vac);
+  ctx.globalAlpha = (0.7 + 0.3 * throttle) * (0.75 + 0.25 * atm);
+  ctx.drawImage(PLUME.core(), x0, -cw / 2, cl, cw);
+  // glow around the engines
+  const gs = D * (2.2 + 1.6 * vac) * (0.7 + 0.3 * throttle);
+  ctx.globalAlpha = (0.35 + 0.25 * vac) * bright;
+  ctx.drawImage(sprite('fire'), -gs / 2 + D * 0.2, -gs / 2, gs, gs);
+  ctx.restore();
+  if (splash > 0) {
+    // flame spreading sideways along the pad, with a hot glow where it hits
+    const hx = n.x + Math.cos(n.dir) * Math.max(0, hit) + cam.x;
+    const hy = groundY + cam.y;
+    const sl = L * 0.55 * splash;
+    const sw = width * 1.7;
+    ctx.translate(hx, hy);
+    ctx.globalCompositeOperation = 'source-over';
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.save();
+      ctx.scale(side, 1);
+      ctx.globalAlpha = 0.9 * splash * bright * atm;
+      ctx.drawImage(PLUME.haze(), 0, -sw * 0.8, sl * 1.4, sw);
+      ctx.globalAlpha = 0.85 * splash * bright * atm;
+      ctx.drawImage(PLUME.body(), D * 0.1, -sw * 0.42, sl, sw * 0.45);
+      ctx.restore();
+    }
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.6 * splash * bright;
+    const hs = D * 3.2;
+    ctx.drawImage(sprite('fire'), -hs / 2, -hs * 0.7, hs, hs);
+  }
   ctx.restore();
 }
 
