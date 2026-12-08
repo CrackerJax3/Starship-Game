@@ -17,6 +17,8 @@ import { Share } from '@capacitor/share';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { playSound, setThrust, stopAllSounds, stopAllExcept } from './sounds.js';
+import { font, loadFonts } from './fonts.js';
+import { rankTarget, rankLine } from './rank.js';
 import {
   initPurchases, purchaseRemoveAds, isAdsRemoved, getPrice, ownedProducts, onOwnershipChange,
 } from './inapppurchase.js';
@@ -271,6 +273,64 @@ function wrapText(text, maxWidth) {
   });
   if (line) lines.push(line);
   return lines;
+}
+
+// --- HUD text helpers ---
+// Scale from the shorter screen side (portrait phones aren't shrunk to 0.5
+// any more) and never below 1.0, so body text is >= 14 CSS px on a 360px
+// phone. `min` is a hard floor in CSS px.
+function hudScale() {
+  return Math.max(1, Math.min(1.6, Math.min(window.innerWidth, window.innerHeight) / 700));
+}
+function hudPx(base, min = 14) {
+  return Math.max(min, Math.round(base * hudScale()));
+}
+// Dark halo behind HUD text so it reads over white sky and the Earth.
+function hudShadow() {
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 1;
+}
+// Translucent dark pill behind a block of HUD text.
+function drawPill(x, y, w, h, alpha = 0.45) {
+  ctx.save();
+  ctx.shadowColor = 'transparent';
+  ctx.fillStyle = `rgba(5, 12, 28, ${alpha})`;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, Math.min(12, h / 2));
+  else ctx.rect(x, y, w, h);
+  ctx.fill();
+  ctx.restore();
+}
+// Pop in (first 250ms), then a gentle pulse.
+function alertPulse(ageMs) {
+  if (ageMs < 250) return 1.25 - 0.25 * (ageMs / 250);
+  return 1 + 0.05 * Math.sin(((ageMs - 250) / 1000) * Math.PI * 2 * 1.6);
+}
+// Centered alert: lines = [[text, font, fillStyle], ...] on one pill, scaled
+// around its centre by `scale`.
+function drawAlert(lines, cx, cy, scale, alpha) {
+  const sizes = lines.map(([, f]) => parseInt(f, 10) || 16);
+  const lineHs = sizes.map((s) => Math.round(s * 1.3));
+  const maxW = window.innerWidth - 24;
+  const widths = lines.map(([text, f]) => { ctx.font = f; return Math.min(maxW, ctx.measureText(text).width); });
+  const w = Math.max(...widths) + 32;
+  const h = lineHs.reduce((a, b) => a + b, 0) + 14;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(scale, scale);
+  drawPill(-w / 2, -h / 2, w, h, 0.55 * alpha);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  let y = -h / 2 + 7;
+  lines.forEach(([text, f, fill], i) => {
+    ctx.font = f;
+    ctx.fillStyle = fill;
+    ctx.fillText(text, 0, y + lineHs[i] / 2, maxW);
+    y += lineHs[i];
+  });
+  ctx.restore();
 }
 
 // --- Checkpoint resume toast ---
@@ -754,7 +814,7 @@ class Game {
     const sx = anchor.x + this.Camera.x;
     const sy = anchor.y + this.Camera.y;
     const m = 28;
-    ctx.font = '12px Trebuchet MS';
+    ctx.font = font(15, 'bold');
     ctx.textAlign = 'center';
     if (sx >= 0 && sx <= window.innerWidth && sy >= 0 && sy <= window.innerHeight) {
       ctx.fillStyle = 'rgba(160,235,255,0.75)';
@@ -1116,7 +1176,7 @@ class Game {
     const t = this.tutorial;
     if (!t || !t.visible || !this.started || this.won) return;
     // Give way to the resume toast and the invert prompt; they matter more right then.
-    if (crashToastTimer || this.invertPromptTimer > 0) return;
+    if (crashToastTimer || this.invertPromptTimer > 0 || this.checkpointTextTimer > 0) return;
     const touch = inputMode === 'touch';
     const steps = {
       1: [touch ? 'Hold the stick up to thrust' : 'Hold W, ↑ or Space to thrust',
@@ -1129,9 +1189,8 @@ class Game {
     const [title, sub] = steps[t.step];
     const fade = Math.min(1, t.stepMs / 300);
     const maxW = Math.min(window.innerWidth - 32, 460);
-    const scale = Math.max(0.5, Math.min(1.6, window.innerWidth / 1200));
-    const titleFont = `bold ${Math.max(18, Math.round(scale * 22))}px Trebuchet MS`;
-    const subFont = `${Math.max(14, Math.round(scale * 16))}px Trebuchet MS`;
+    const titleFont = font(hudPx(22, 20), 'bold');
+    const subFont = font(hudPx(17, 16));
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.textAlign = 'center';
@@ -1140,7 +1199,7 @@ class Game {
     const titleLines = wrapText(title, maxW - 24);
     ctx.font = subFont;
     const subLines = wrapText(sub, maxW - 24);
-    const lineH = 24;
+    const lineH = Math.round(hudPx(22, 20) * 1.2);
     const h = 30 + (titleLines.length + subLines.length) * lineH;
     const cx = window.innerWidth / 2;
     const top = Math.round(window.innerHeight * 0.34) - h / 2;
@@ -1153,7 +1212,7 @@ class Game {
     else ctx.rect(cx - maxW / 2, top, maxW, h);
     ctx.fill();
     ctx.stroke();
-    ctx.font = 'bold 14px Trebuchet MS';
+    ctx.font = font(15, 'bold');
     ctx.fillStyle = 'rgba(120, 200, 255, 0.9)';
     ctx.textAlign = 'left';
     ctx.fillText(`${t.step}/3`, cx - maxW / 2 + 10, top + 14);
@@ -1280,146 +1339,158 @@ class Game {
     }
     // }
     // UI {
-    // HUD scale: 1.0 at 1200px wide, smaller on mobile, capped at 1.6 on large screens
-    const hudScale = Math.max(0.5, Math.min(1.6, window.innerWidth / 1200));
-    const hudPx = (base) => Math.round(base * hudScale);
-    const hudFontLg = `${hudPx(20)}px Trebuchet MS`;
-    const hudFontMd = `${hudPx(16)}px Trebuchet MS`;
-    const hudFontSm = `${hudPx(13)}px Trebuchet MS`;
-    const hudFontSmBold = `bold ${hudPx(13)}px Trebuchet MS`;
-    const hudFontXl = `${hudPx(28)}px Trebuchet MS`;
-    const hudLineH = hudPx(26);
+    // Sizes come from the shorter screen side (see hudPx) so a portrait phone
+    // gets the same readable text as a desktop. Every HUD string gets a dark
+    // shadow, the blocks get a translucent pill, so text reads over the white
+    // sky and over the Earth.
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const narrow = W < 600; // phones: stack the top HUD instead of side by side
+    const bodyPx = hudPx(16);
+    const smallPx = hudPx(15);
+    const timerPx = hudPx(24, 20);
+    const alertPx = hudPx(26, 24);
+    const bigPx = hudPx(30, 24);
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    hudShadow();
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = hudFontXl;
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    let bigText = '';
     if (this.started) {
-      if (!this.launched) {
-        ctx.fillText(`Launch in T${((performance.now() - this.launchTime) / 1000).toFixed(2)}`, Math.floor(window.innerWidth / 2), Math.floor(window.innerHeight / 4));
-      } else if (this.won) {
-        ctx.fillText('Mission Success!', Math.floor(window.innerWidth / 2), Math.floor(window.innerHeight / 4));
-      }
+      if (!this.launched) bigText = `Launch in T${((performance.now() - this.launchTime) / 1000).toFixed(2)}`;
+      else if (this.won) bigText = 'Mission Success!';
     } else {
-      ctx.font = `bold ${Math.max(20, hudPx(28))}px Trebuchet MS`;
-      ctx.fillText(
-        inputMode === 'touch' ? 'Push the stick up to launch' : 'Press Space or ↑ to launch',
-        Math.floor(window.innerWidth / 2),
-        Math.floor(window.innerHeight / 4),
-      );
+      bigText = inputMode === 'touch' ? 'Push the stick up to launch' : 'Press Space or ↑ to launch';
     }
-    // timer + best time (top center) — always visible
-    const timeCx = Math.floor(window.innerWidth / 2);
+
+    // timer, best time and rank (top center) — always visible
+    const timeCx = Math.floor(W / 2);
     const timeStr = this.formatTime(this.missionTime);
+    const timerY = Math.round(timerPx * 1.25);
     ctx.fillStyle = '#ffffff';
+    ctx.font = font(timerPx, 'bold');
     if (this.penaltyMs > 0) {
-      const penaltySecs = Math.round(this.penaltyMs / 1000);
-      const penaltyStr = `+${penaltySecs}s`;
-      ctx.font = `${hudPx(22)}px Trebuchet MS`;
+      const penaltyStr = `+${Math.round(this.penaltyMs / 1000)}s`;
       ctx.textAlign = 'left';
       const timeWidth = ctx.measureText(timeStr).width;
-      ctx.font = `${hudPx(15)}px Trebuchet MS`;
+      ctx.font = font(smallPx, 'bold');
       const penaltyWidth = ctx.measureText(penaltyStr).width;
-      const gap = hudPx(4);
-      const groupWidth = timeWidth + gap + penaltyWidth;
-      const groupX = timeCx - groupWidth / 2;
-      ctx.font = `${hudPx(22)}px Trebuchet MS`;
-      ctx.fillText(timeStr, groupX, hudPx(30));
-      ctx.font = `${hudPx(15)}px Trebuchet MS`;
-      ctx.fillStyle = '#ff4444';
-      ctx.fillText(penaltyStr, groupX + timeWidth + gap, hudPx(30));
+      const gap = 6;
+      const groupX = timeCx - (timeWidth + gap + penaltyWidth) / 2;
+      ctx.font = font(timerPx, 'bold');
+      ctx.fillText(timeStr, groupX, timerY);
+      ctx.font = font(smallPx, 'bold');
+      ctx.fillStyle = '#ff6b6b';
+      ctx.fillText(penaltyStr, groupX + timeWidth + gap, timerY);
     } else {
-      ctx.font = `${hudPx(22)}px Trebuchet MS`;
       ctx.textAlign = 'center';
-      ctx.fillText(timeStr, timeCx, hudPx(30));
+      ctx.fillText(timeStr, timeCx, timerY);
     }
-    ctx.font = hudFontMd;
+    let centerY = timerY + Math.round(smallPx * 1.35);
+    ctx.font = font(smallPx);
     ctx.textAlign = 'center';
-    ctx.fillStyle = this.won && this.bestTime !== null && this.missionTime === this.bestTime ? '#ffd700' : 'rgba(255,255,255,0.6)';
-    ctx.fillText(this.bestTime !== null ? `Best: ${this.formatTime(this.bestTime)}` : 'Best: --:--.--', timeCx, hudPx(54));
+    ctx.fillStyle = this.won && this.bestTime !== null && this.missionTime === this.bestTime ? '#ffd700' : 'rgba(255,255,255,0.85)';
+    ctx.fillText(this.bestTime !== null ? `Best ${this.formatTime(this.bestTime)}` : 'Best --:--.--', timeCx, centerY);
+    // Own rank + the next place to beat (the full Top 10 lives in the menus,
+    // not over the flight).
+    const rankStr = rankLine(
+      rankTarget(this.topScores, localStorage.getItem('starshipPlayerName') || '', this.bestTime),
+      (ms) => this.formatTime(ms),
+    );
+    if (rankStr) {
+      centerY += Math.round(smallPx * 1.3);
+      ctx.fillStyle = 'rgba(255,215,0,0.95)';
+      ctx.fillText(rankStr, timeCx, centerY);
+    }
     if (isAdsRemoved() && (this.checkpointInSpace || this.checkpointBoosterLanded)) {
-      ctx.font = `${hudPx(12)}px Trebuchet MS`;
-      ctx.fillStyle = this.penaltyWaivers > 0 ? 'rgba(100,220,100,0.85)' : 'rgba(255,255,255,0.3)';
+      centerY += Math.round(smallPx * 1.3);
+      ctx.font = font(hudPx(14));
+      ctx.fillStyle = this.penaltyWaivers > 0 ? 'rgba(120,235,120,0.95)' : 'rgba(255,255,255,0.6)';
       ctx.fillText(
         this.penaltyWaivers > 0 ? `${this.penaltyWaivers} penalty waiver${this.penaltyWaivers !== 1 ? 's' : ''} left` : 'No waivers left',
-        timeCx, hudPx(70)
+        timeCx, centerY,
       );
     }
-    // objective + telemetry (top left)
-    ctx.font = hudFontLg;
+
+    // objective + telemetry (top left, two lines). On phones this sits under
+    // the centre column so the two never overlap.
+    const rot = ((Math.round(this.ship.rotation) % 360) + 360) % 360;
+    const telemetry = `ALT ${Math.abs(this.ship.y / 200).toFixed(1)} km · ROT ${rot}°`;
+    const lineH = Math.round(bodyPx * 1.35);
+    const blockTop = narrow ? centerY + Math.round(bodyPx * 0.9) : Math.round(bodyPx * 0.6);
+    const blockLines = this.objective.text ? [this.objective.text, telemetry] : [telemetry];
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(this.objective.text, 10, hudLineH);
-    ctx.fillText(`Rotation: ${Math.round(this.ship.rotation) % 360}°`, 10, hudLineH * 2);
-    ctx.fillText(`Altitude: ${Math.abs(this.ship.y / 200).toFixed(2)}km`, 10, hudLineH * 3);
-    // Mini leaderboard (left HUD)
-    if (this.topScores.length > 0) {
-      const playerName = localStorage.getItem('starshipPlayerName') || '';
-      const lbStartY = hudLineH * 3 + hudPx(22);
-      const lbRightX = hudPx(220);
-      const lbRowH = hudPx(18);
-      ctx.font = hudFontSmBold;
-      ctx.fillStyle = 'rgba(255,255,255,0.5)';
-      ctx.textAlign = 'left';
-      ctx.fillText('TOP 10', 10, lbStartY);
-      ctx.font = hudFontSm;
-      this.topScores.forEach((entry, i) => {
-        const y = lbStartY + lbRowH + i * lbRowH;
-        if (entry.name === playerName) ctx.fillStyle = 'rgba(255,215,0,0.9)';
-        else if (ghostsEnabled() && this.ghost?.scoreId && this.ghost.scoreId === entry.id) ctx.fillStyle = 'rgba(140,230,255,0.9)';
-        else ctx.fillStyle = 'rgba(255,255,255,0.55)';
-        ctx.fillText(`${i + 1}. ${displayCallsign(entry.name)}`, 10, y);
-        ctx.textAlign = 'right';
-        ctx.fillText(this.formatTime(entry.time), lbRightX, y);
-        ctx.textAlign = 'left';
-      });
+    ctx.font = font(bodyPx, 'bold');
+    const blockW = Math.max(...blockLines.map((l) => ctx.measureText(l).width));
+    drawPill(4, blockTop, blockW + 16, lineH * blockLines.length + 8);
+    blockLines.forEach((line, i) => {
+      ctx.font = font(bodyPx, i === 0 && this.objective.text ? 'bold' : '');
+      ctx.fillStyle = i === 0 && this.objective.text ? '#ffffff' : 'rgba(225,240,255,0.95)';
+      ctx.fillText(line, 12, blockTop + 4 + lineH * (i + 1) - Math.round(lineH * 0.28));
+    });
+    let hudBottom = Math.max(centerY, blockTop + lineH * blockLines.length + 8);
+
+    // countdown / launch prompt / mission success, below the top HUD
+    if (bigText) {
+      ctx.font = font(bigPx, 'bold');
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffffff';
+      const bigY = Math.max(Math.floor(H / 4), hudBottom + Math.round(bigPx * 1.3));
+      wrapText(bigText, W - 32).forEach((line, i) => ctx.fillText(line, Math.floor(W / 2), bigY + i * bigPx * 1.15));
     }
-    // arrow pointing to the objective
-    if (this.objective.type === 'location') {
-      ctx.translate(window.innerWidth / 2, hudPx(110));
+
+    // arrow pointing to the objective (from launch on; before that it only
+    // crowds the countdown)
+    if (this.objective.type === 'location' && this.launched) {
+      const arrowY = narrow ? hudBottom + 40 : Math.max(hudPx(110), hudBottom + 40);
+      ctx.translate(W / 2, arrowY);
       ctx.rotate(Math.atan2(this.objective.y - this.ship.y, this.objective.x - this.ship.x) + Math.PI / 2);
       ctx.drawImage(Images.arrow_white, -Images.arrow_white.width / 2, -Images.arrow_white.height / 2);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.font = hudFontMd;
+      ctx.font = font(bodyPx, 'bold');
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(`${(Math.sqrt((this.ship.x - this.objective.x) ** 2 + (this.ship.y - this.objective.y) ** 2) / 200).toFixed(2)}km to ${this.objective.name}`, window.innerWidth / 2, hudPx(180));
+      ctx.fillText(`${(Math.sqrt((this.ship.x - this.objective.x) ** 2 + (this.ship.y - this.objective.y) ** 2) / 200).toFixed(2)} km to ${this.objective.name}`, W / 2, arrowY + 34 + bodyPx);
+      hudBottom = arrowY + 40 + bodyPx;
     }
-    // Checkpoint saved text
+
+    // Centered alerts (checkpoint, invert): big, on a pill, with a pulse.
+    // They sit between the top HUD and the ship, which is at screen centre.
+    const alertY = Math.max(H * 0.3, hudBottom + alertPx * 1.9);
     if (this.checkpointTextTimer > 0) {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = `rgba(0, 255, 136, ${Math.min(this.checkpointTextTimer / 500, 1)})`;
-      ctx.font = hudFontLg;
-      ctx.textAlign = 'center';
-      ctx.fillText(this.checkpointText || 'Checkpoint saved!', window.innerWidth / 2, window.innerHeight / 2);
+      const a = Math.min(this.checkpointTextTimer / 500, 1);
+      const age = 3000 - this.checkpointTextTimer;
+      const lines = [[this.checkpointText || 'Checkpoint saved!', font(alertPx, 'bold'), `rgba(0, 255, 136, ${a})`]];
       if (this.splitText) {
-        const a = Math.min(this.checkpointTextTimer / 500, 1);
-        ctx.font = hudFontMd;
-        ctx.fillStyle = this.splitAhead ? `rgba(120, 255, 160, ${a})` : `rgba(255, 140, 120, ${a})`;
-        ctx.fillText(this.splitText, window.innerWidth / 2, window.innerHeight / 2 + hudPx(34));
+        lines.push([this.splitText, font(bodyPx + 2, 'bold'),
+          this.splitAhead ? `rgba(120, 255, 160, ${a})` : `rgba(255, 150, 130, ${a})`]);
       }
+      drawAlert(lines, W / 2, alertY, alertPulse(age), a);
     }
-    // Invert-for-landing prompt
     if (this.invertPromptTimer > 0) {
       const alpha = Math.min(this.invertPromptTimer / 500, 1);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.textAlign = 'center';
-      // Text sits above the flip arrow, which circles the ship at screen centre.
-      const textY = window.innerHeight / 2 - this.flipArrowRadius() - 24;
-      ctx.font = hudFontLg;
-      ctx.fillStyle = `rgba(255, 80, 80, ${alpha})`;
-      ctx.fillText('INVERT FOR LANDING', window.innerWidth / 2, textY - 32);
+      const age = 6000 - this.invertPromptTimer;
       // Which way to turn to get upright (rotation grows clockwise on screen).
       const toUpright = ((270 - this.ship.rotation + 540) % 360) - 180;
       let hint = 'Upright – hold it there';
       if (Math.abs(toUpright) > 12) {
         if (inputMode === 'touch') hint = 'Point the stick up';
         else hint = toUpright > 0 ? 'Turn right (D / →)' : 'Turn left (A / ←)';
+        ctx.save();
+        ctx.shadowColor = 'transparent';
         this.renderFlipArrow(toUpright > 0, alpha);
+        ctx.restore();
       }
-      ctx.font = `${Math.max(16, hudPx(16))}px Trebuchet MS`;
-      ctx.fillStyle = `rgba(255, 200, 80, ${alpha})`;
-      ctx.fillText(hint, window.innerWidth / 2, textY);
+      drawAlert([
+        ['INVERT FOR LANDING', font(alertPx, 'bold'), `rgba(255, 90, 90, ${alpha})`],
+        [hint, font(bodyPx + 2, 'bold'), `rgba(255, 205, 90, ${alpha})`],
+      ], W / 2, alertY, alertPulse(age), alpha);
     }
+    ctx.restore();
+    // }
     // First-run tutorial
     this.renderTutorial();
     // Render the joystick
@@ -1516,7 +1587,7 @@ async function shareGame() {
 function showToast(msg, ms = 2500) {
   const t = document.createElement('div');
   t.textContent = msg;
-  t.style.cssText = 'position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.75);color:#fff;padding:10px 20px;border-radius:20px;font-family:Trebuchet MS,sans-serif;font-size:0.9em;z-index:99;pointer-events:none;max-width:80%;text-align:center';
+  t.style.cssText = 'position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.75);color:#fff;padding:10px 20px;border-radius:20px;font-family:var(--font-ui);font-size:16px;z-index:99;pointer-events:none;max-width:80%;text-align:center';
   document.body.appendChild(t);
   setTimeout(() => t.remove(), ms);
 }
@@ -1814,13 +1885,15 @@ window.addEventListener('load', () => {
     App.addListener('appStateChange', ({ isActive }) => {
       appActive = isActive;
       if (isActive) previousFrame = 0; // reset so deltaTime doesn't spike on resume
+      else stopAllSounds(); // the loop stops, so nothing else would end the thrust loop
     });
   }
 
   // performance control/measurement
   const MAX_FRAME = 100; // ensures that physics don't break on slow devices or when tabs are switched
-  // game loop (an Immediately Invoked Function Expression that returns a function inside the `requestAnimationFrame`)
-  window.requestAnimationFrame((function main(currentFrame) {
+  // game loop. Wait (briefly, see loadFonts) for the bundled font first so
+  // the canvas HUD never draws its first frames in a fallback face.
+  const startLoop = () => window.requestAnimationFrame((function main(currentFrame) {
     if (appActive && !adPlaying) {
       if (!overlayVisible()) {
         // update (pass in `deltaTime`: the time in seconds since the last frame, restricted by an upper bound of 100ms)
@@ -1834,6 +1907,7 @@ window.addEventListener('load', () => {
     // indirect recursion
     window.requestAnimationFrame(main);
   }));
+  loadFonts().then(startLoop);
 });
 
 // Ensure the joystick is positioned correctly on window resize
