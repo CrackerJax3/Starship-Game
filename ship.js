@@ -63,7 +63,8 @@ export default class Ship extends GameObject {
         this.game.explosion(this.x, this.y, 50, 500);
         this.removeEventListener('update');
         this.game.scene.remove(this);
-        this.game.onCrash(this);
+        // self-destruct: resumes like a crash but doesn't count as a death
+        this.game.onCrash(this, { selfDestruct: true });
       }
       // if the ship hits the ground
       if (this.y > this.game.groundLevel + 50) {
@@ -76,7 +77,8 @@ export default class Ship extends GameObject {
       if (this.game.input.KeyR) {
         // force player to release R to prevent self destruct on hold
         this.game.input.KeyR = false;
-        this.game.reset();
+        // full restart with a short countdown; not counted as a death
+        this.game.restartRun('key_r');
       }
     }
   }

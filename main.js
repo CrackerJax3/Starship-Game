@@ -23,12 +23,27 @@ import {
 import { REMOVE_ADS } from './products.js';
 import { initCosmetics, sprite, onCosmeticsChange } from './cosmetics.js';
 import { initHangar, openHangar } from './hangar.js';
+import {
+  checkCallsign, displayCallsign, aliasFor, hideCallsign,
+} from './moderation.js';
 
 // PI_ON_180 is useful for converting degrees to radians,
 // which is the form of angle that computers generally use
 const PI_ON_180 = Math.PI / 180;
 // this is ground level, this is the point where the Starship collides and explodes
 const GROUND_LEVEL = 100;
+const LAUNCH_COUNTDOWN_MS = 5000; // first launch of a session (player-started)
+const QUICK_COUNTDOWN_MS = 2000; // retry after a full restart (starts by itself)
+const TUTORIAL_KEY = 'tutorialDone'; // first-run controls overlay finished
+const RING_TIP_KEY = 'ringTipShown'; // one-time "aim for the glowing ring" tip shown
+let deathCount = 0; // crashes this session (self-destruct and restarts don't count)
+
+function readFlag(key) {
+  try { return localStorage.getItem(key) === '1'; } catch { return false; }
+}
+function setFlag(key) {
+  try { localStorage.setItem(key, '1'); } catch { /* ignore */ }
+}
 
 const canvas = document.createElement('canvas');
 const ctx = canvas.getContext('2d');
@@ -43,7 +58,6 @@ function overlayVisible() {
   return document.getElementById('overlay-name').style.display !== 'none'
     || document.getElementById('overlay-scoreboard').style.display !== 'none'
     || document.getElementById('overlay-pause').style.display !== 'none'
-    || document.getElementById('overlay-continue').style.display !== 'none'
     || document.getElementById('overlay-hangar').style.display !== 'none';
 }
 
@@ -51,9 +65,16 @@ function vibrate(pattern) {
   if (navigator.vibrate) navigator.vibrate(pattern);
 }
 
+// Which control text to show: 'touch' (on-screen stick) or 'keyboard'.
+// Starts from the device type and follows whatever the player last used.
+let inputMode = (window.matchMedia?.('(pointer: coarse)').matches
+  || (navigator.maxTouchPoints > 0 && window.innerWidth < 768)) ? 'touch' : 'keyboard';
+window.addEventListener('touchstart', () => { inputMode = 'touch'; }, { passive: true });
+
 // keydown event listener (we only need the code property of the event object)
 window.addEventListener('keydown', ({ code }) => {
   if (overlayVisible()) return;
+  inputMode = 'keyboard';
   Input[code] = true;
 });
 window.addEventListener('keyup', ({ code }) => {
@@ -229,6 +250,61 @@ initCosmetics({
   starlink: Images.starlink,
 });
 
+// A name that is safe to submit: a callsign saved before moderation existed
+// (or edited in storage) goes up as its neutral alias instead.
+function submittableName(name) {
+  return checkCallsign(name).ok ? name : aliasFor(name);
+}
+
+// Split text into lines that fit maxWidth with the current ctx.font.
+function wrapText(text, maxWidth) {
+  const lines = [];
+  let line = '';
+  text.split(' ').forEach((word) => {
+    const test = line ? `${line} ${word}` : word;
+    if (line && ctx.measureText(test).width > maxWidth) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = test;
+    }
+  });
+  if (line) lines.push(line);
+  return lines;
+}
+
+// --- Checkpoint resume toast ---
+// Not a modal: the game keeps running underneath. The optional ad button is
+// small and expires on its own.
+let crashToastTimer = null;
+let crashToastOnExpire = null;
+function hideCrashToast() {
+  if (crashToastTimer) { clearTimeout(crashToastTimer); crashToastTimer = null; }
+  const el = document.getElementById('crash-toast');
+  if (el) el.style.display = 'none';
+  crashToastOnExpire = null;
+}
+function showCrashToast(text, tip, offerAd, onExpire) {
+  const el = document.getElementById('crash-toast');
+  if (!el) return;
+  hideCrashToast();
+  document.getElementById('crash-toast-text').textContent = text;
+  const tipEl = document.getElementById('crash-toast-tip');
+  tipEl.textContent = tip;
+  tipEl.style.display = tip ? 'block' : 'none';
+  document.getElementById('crash-ad-btn').style.display = offerAd ? 'inline-block' : 'none';
+  el.style.display = 'flex';
+  crashToastOnExpire = onExpire;
+  let ms = 2500;
+  if (tip) ms = 4500;
+  if (offerAd) ms = 6000;
+  crashToastTimer = setTimeout(() => {
+    const cb = crashToastOnExpire;
+    hideCrashToast();
+    cb?.();
+  }, ms);
+}
+
 class Game {
   constructor() {
     this.groundLevel = GROUND_LEVEL;
@@ -259,6 +335,11 @@ class Game {
     this.splitText = ''; // "-1.20s vs NAME" shown under checkpoint text
     this.particles = []; // array to store all particles created
     this.stars = []; // WIP
+    // First-run controls tutorial (null once finished). Survives restarts.
+    this.tutorial = readFlag(TUTORIAL_KEY) ? null : {
+      step: 1, visible: true, stepMs: 0, thrustMs: 0, turnMs: 0,
+    };
+    this.adOffer = null; // pending "Watch ad to remove +1s" offer
     // object to store info on the current objective
     this.objective = {
       name: 'space', // the current objectives name
@@ -384,6 +465,8 @@ class Game {
     this.confetti = [];
     this.recorder.reset();
     this.splitText = '';
+    this.adOffer = null;
+    hideCrashToast();
     // reset the default objective
     this.objective.name = 'space';
     this.objective.text = 'Get to orbit!';
@@ -474,66 +557,130 @@ class Game {
     this.missionStartTime = performance.now() - this.checkpointTime;
   }
 
-  // Called by ship.js after the explosion delay (ship already removed from scene)
-  onCrash() {
+  // Called by ship.js when the ship crashes or self-destructs (ship already
+  // removed from the scene). With a checkpoint the run resumes from it at once
+  // (+1s); progress is never held behind an ad. Without one, the run restarts
+  // with a short countdown.
+  onCrash(ship, { selfDestruct = false } = {}) {
     this.objective.controlShip = null; // prevent engineFiring from re-triggering thrust sound this frame
-    window._deathCount = (window._deathCount || 0) + 1;
+    if (!selfDestruct) deathCount += 1;
+    const inLanding = this.objective.name === 'landing pad';
     track('run_crash', {
-      death_count: window._deathCount,
+      death_count: deathCount,
       objective: String(this.objective.name).slice(0, 40),
       mission_ms: Math.round(this.missionTime),
+      self_destruct: Number(selfDestruct),
     });
 
-    if (isAdsRemoved()) {
-      // Ad-free users: no overlay, waivers consumed automatically in doReset()
-      this.doReset();
-      return;
-    }
+    const { resumed, penalty } = this.doReset();
+    if (!resumed) return;
 
-    // Offer a rewarded continue only occasionally, and only if a video is already loaded
-    if (shouldOfferRewarded(window._deathCount)) {
-      track('ad_rewarded_offered', { death_count: window._deathCount });
-      const continueOverlay = document.getElementById('overlay-continue');
-      if (continueOverlay) continueOverlay.style.display = 'flex';
-      window._continueWatchAd = () => {
-        track('ad_rewarded_accepted');
-        if (continueOverlay) continueOverlay.style.display = 'none';
-        adPlaying = true;
-        const adOverlay = document.getElementById('overlay-ad-loading');
-        if (adOverlay) adOverlay.style.display = 'flex';
-        const finishAd = (earned) => {
-          if (adOverlay) adOverlay.style.display = 'none';
-          adPlaying = false;
-          previousFrame = 0;
-          this.doReset(earned === true); // no penalty if reward was earned
-          window._openPauseMenu?.();
-        };
-        showRewardedAd().then(finishAd).catch(() => finishAd(false));
-      };
-      window._continueRestart = () => {
-        track('ad_rewarded_declined');
-        if (continueOverlay) continueOverlay.style.display = 'none';
-        this.reset();
-      };
-    } else {
-      this.doReset();
+    let tip = '';
+    if (!selfDestruct && inLanding && !readFlag(RING_TIP_KEY)) {
+      setFlag(RING_TIP_KEY);
+      tip = 'Tip: aim for the glowing ring';
     }
+    // Optional: waive this crash's +1s by watching a rewarded video. Only when
+    // a penalty was actually added and a video is already loaded (capped in admob.js).
+    const offerAd = penalty && !selfDestruct && shouldOfferRewarded(deathCount);
+    this.adOffer = offerAd ? { at: performance.now() } : null;
+    if (offerAd) track('ad_rewarded_offered', { death_count: deathCount });
+    showCrashToast(
+      penalty ? 'Resumed at checkpoint · +1s' : 'Resumed at checkpoint · penalty waived',
+      tip,
+      offerAd,
+      () => {
+        if (this.adOffer) track('ad_rewarded_declined');
+        this.adOffer = null;
+      },
+    );
   }
 
   // Resolves the correct reset based on checkpoint state.
   // Automatically consumes a penalty waiver if the player has one.
+  // Returns { resumed: whether a checkpoint was used, penalty: whether +1s was added }.
   doReset(noPenalty = false) {
-    if (!noPenalty && this.penaltyWaivers > 0) {
-      this.penaltyWaivers--;
-      noPenalty = true;
+    if (!this.checkpointBoosterLanded && !this.checkpointInSpace) {
+      this.restartRun('crash');
+      return { resumed: false, penalty: false };
+    }
+    let waived = noPenalty;
+    if (!waived && this.penaltyWaivers > 0) {
+      this.penaltyWaivers -= 1;
+      waived = true;
     }
     if (this.checkpointBoosterLanded) {
-      this.resetToCheckpoint(noPenalty);
-    } else if (this.checkpointInSpace) {
-      this.resetToSpaceCheckpoint(noPenalty);
+      this.resetToCheckpoint(waived);
     } else {
-      this.reset();
+      this.resetToSpaceCheckpoint(waived);
     }
+    return { resumed: true, penalty: !waived };
+  }
+
+  // Full restart that skips "press to start" and launches after a short countdown.
+  restartRun(source) {
+    this.reset();
+    this.started = true;
+    this.launchTime = performance.now() + QUICK_COUNTDOWN_MS;
+    track('run_restart', { source });
+  }
+
+  // "Watch ad to remove +1s": the game is frozen while the video plays and the
+  // run continues straight afterwards (no menu in between).
+  async watchAdToRemovePenalty() {
+    if (!this.adOffer) return;
+    this.adOffer = null;
+    hideCrashToast();
+    track('ad_rewarded_accepted');
+    touchMouseReleased();
+    setThrust(false);
+    adPlaying = true;
+    const pausedAt = performance.now();
+    const adOverlay = document.getElementById('overlay-ad-loading');
+    if (adOverlay) adOverlay.style.display = 'flex';
+    let earned = false;
+    try { earned = (await showRewardedAd()) === true; } catch { earned = false; }
+    if (adOverlay) adOverlay.style.display = 'none';
+    // Don't count the time spent watching the ad toward the mission clock.
+    if (this.launched && this.missionStartTime !== null) this.missionStartTime += performance.now() - pausedAt;
+    adPlaying = false;
+    previousFrame = 0;
+    if (earned && this.penaltyMs >= 1000) {
+      this.penaltyMs -= 1000;
+      showToast('+1s penalty removed');
+    }
+  }
+
+  // Advance the first-run tutorial: 1) thrust, 2) steer, 3) land (shown when
+  // the landing phase starts). Marked done after step 3 or on a win.
+  updateTutorial(deltaTime, engineFiring) {
+    const t = this.tutorial;
+    if (!t) return;
+    const ms = deltaTime * 1000;
+    t.stepMs += ms;
+    const next = (step, visible) => { t.step = step; t.visible = visible; t.stepMs = 0; };
+    if (this.won) { this.finishTutorial(); return; }
+    if (t.step === 1) {
+      if (this.launched && engineFiring) t.thrustMs += ms;
+      if (t.thrustMs >= 1500) next(2, true);
+    } else if (t.step === 2) {
+      const ja = this.input.joystickAngle;
+      const keyTurn = this.input.KeyA || this.input.KeyD || this.input.ArrowLeft || this.input.ArrowRight;
+      const stickTurn = ja !== null && ja !== undefined && Math.abs(((ja + 90 + 540) % 360) - 180) > 25;
+      if (this.objective.controlShip && (keyTurn || stickTurn)) t.turnMs += ms;
+      const ascending = this.objective.name === 'space' || this.objective.name === 'correct position';
+      if ((t.turnMs >= 1500 && t.stepMs >= 4000) || t.stepMs >= 15000 || !ascending) next(3, false);
+    } else if (t.step === 3) {
+      if (!t.visible && this.objective.name === 'landing pad' && this.objective.controlShip) next(3, true);
+      if (t.visible && t.stepMs >= 8000) this.finishTutorial();
+    }
+  }
+
+  finishTutorial() {
+    if (!this.tutorial) return;
+    this.tutorial = null;
+    setFlag(TUTORIAL_KEY);
+    track('tutorial_complete');
   }
 
   loadLeaderboard() {
@@ -571,7 +718,7 @@ class Game {
     const theirs = this.ghost?.splits?.[stage];
     if (!ghostsEnabled() || !Number.isFinite(theirs)) { this.splitText = ''; return; }
     const diff = (this.missionTime - theirs) / 1000;
-    const who = this.ghost.source === 'self' ? 'your best' : this.ghost.name;
+    const who = this.ghost.source === 'self' ? 'your best' : displayCallsign(this.ghost.name);
     this.splitText = `${diff <= 0 ? '-' : '+'}${Math.abs(diff).toFixed(2)}s vs ${who}`;
     this.splitAhead = diff <= 0;
   }
@@ -603,7 +750,7 @@ class Game {
     // Tag the ghost part nearest the vehicle the player is flying.
     const dist = (p) => (p.x - this.ship.x) ** 2 + (p.y - this.ship.y) ** 2;
     const anchor = parts.map(([p]) => p).sort((a, b) => dist(a) - dist(b))[0];
-    const label = this.ghost.source === 'self' ? 'Your best' : this.ghost.name;
+    const label = this.ghost.source === 'self' ? 'Your best' : displayCallsign(this.ghost.name);
     const sx = anchor.x + this.Camera.x;
     const sy = anchor.y + this.Camera.y;
     const m = 28;
@@ -770,6 +917,7 @@ class Game {
         }
       }
       setThrust(engineFiring);
+      this.updateTutorial(deltaTime, engineFiring);
       if (engineFiring && this.particles.length < 100) {
         const nozzleOffset = this.ship.image.width / 2;
         for (let i = 0; i < 4; i += 1) {
@@ -822,11 +970,11 @@ class Game {
           track('run_win', {
             final_ms: Math.round(finalTime),
             penalty_ms: Math.round(this.penaltyMs),
-            death_count: window._deathCount || 0,
+            death_count: deathCount,
             ghost: racedGhost ? racedGhost.source : 'none',
             ghost_beaten: racedGhost ? Number(finalTime < racedGhost.time) : 0,
           });
-          const playerName = localStorage.getItem('starshipPlayerName') || 'Anonymous';
+          const playerName = submittableName(localStorage.getItem('starshipPlayerName') || 'Anonymous');
           const isPersonalBest = this.bestTime === null || finalTime < this.bestTime;
           const recording = isPersonalBest ? this.recorder.finish(this) : null;
           if (isPersonalBest) {
@@ -854,7 +1002,7 @@ class Game {
       }
     } else if (this.input.KeyW || this.input.ArrowUp || this.input.Space) {
       this.started = true;
-      this.launchTime = performance.now() + 5000;
+      this.launchTime = performance.now() + LAUNCH_COUNTDOWN_MS;
       this.launched = false;
     }
     for (let i = 0; i < this.particles.length; i += 1) {
@@ -902,6 +1050,149 @@ class Game {
     const m = Math.floor(totalSecs / 60);
     const s = (totalSecs % 60).toFixed(2).padStart(5, '0');
     return `${m}:${s}`;
+  }
+
+  // A pulsing ring on the landing target while the player is landing. Turns
+  // green when position and angle are inside the capture window.
+  renderLandingRing() {
+    if (this.objective.name !== 'landing pad' || !this.objective.controlShip) return;
+    const x = this.objective.x + this.Camera.x;
+    const y = this.objective.y + this.Camera.y;
+    const r = 90;
+    if (x < -r || x > window.innerWidth + r || y < -r || y > window.innerHeight + r) return;
+    const inside = Math.abs(this.ship.x - this.objective.x) < 200
+      && Math.abs(this.ship.y - this.objective.y) < 200
+      && this.ship.rotation > 220 && this.ship.rotation < 320;
+    const pulse = 0.6 + 0.4 * Math.sin(performance.now() / 250);
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.lineWidth = 5;
+    ctx.shadowBlur = 18;
+    ctx.shadowColor = inside ? 'rgba(80,255,140,1)' : 'rgba(80,200,255,1)';
+    ctx.strokeStyle = inside ? `rgba(80,255,140,${0.6 + 0.4 * pulse})` : `rgba(120,210,255,${0.45 + 0.4 * pulse})`;
+    ctx.beginPath();
+    ctx.arc(x, y, r * (0.95 + 0.05 * pulse), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  flipArrowRadius() {
+    return Math.max(this.ship.image.width, this.ship.image.height) / 2 + 24;
+  }
+
+  // Curved arrow around the ship showing which way to flip upright.
+  renderFlipArrow(clockwise, alpha) {
+    const cx = this.ship.x + this.Camera.x;
+    const cy = this.ship.y + this.Camera.y;
+    const r = this.flipArrowRadius();
+    const dir = clockwise ? 1 : -1;
+    const start = -Math.PI / 2 - dir * 0.9; // centred over the top of the ship
+    const end = -Math.PI / 2 + dir * 0.9;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.strokeStyle = `rgba(255, 200, 80, ${alpha})`;
+    ctx.fillStyle = `rgba(255, 200, 80, ${alpha})`;
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, start, end, !clockwise);
+    ctx.stroke();
+    // arrow head at the end of the arc, pointing along it
+    const hx = cx + Math.cos(end) * r;
+    const hy = cy + Math.sin(end) * r;
+    const tangent = end + dir * (Math.PI / 2);
+    const s = 16;
+    ctx.beginPath();
+    ctx.moveTo(hx + Math.cos(tangent) * s, hy + Math.sin(tangent) * s);
+    ctx.lineTo(hx + Math.cos(tangent + 2.4) * s, hy + Math.sin(tangent + 2.4) * s);
+    ctx.lineTo(hx + Math.cos(tangent - 2.4) * s, hy + Math.sin(tangent - 2.4) * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // First-run tutorial card ("1/3 Hold the stick up to thrust" ...).
+  renderTutorial() {
+    const t = this.tutorial;
+    if (!t || !t.visible || !this.started || this.won) return;
+    // Give way to the resume toast and the invert prompt; they matter more right then.
+    if (crashToastTimer || this.invertPromptTimer > 0) return;
+    const touch = inputMode === 'touch';
+    const steps = {
+      1: [touch ? 'Hold the stick up to thrust' : 'Hold W, ↑ or Space to thrust',
+        'Thrust pushes the way the nose points'],
+      2: [touch ? 'Point the stick where you want the nose to go' : 'Turn the nose with A / D or ← / →',
+        touch ? 'The engine fires once the nose lines up' : 'Follow the arrow at the top'],
+      3: ['Land on the tower, upright',
+        touch ? 'Point the stick up and ease onto the glowing ring' : 'Nose up, then ease onto the glowing ring'],
+    };
+    const [title, sub] = steps[t.step];
+    const fade = Math.min(1, t.stepMs / 300);
+    const maxW = Math.min(window.innerWidth - 32, 460);
+    const scale = Math.max(0.5, Math.min(1.6, window.innerWidth / 1200));
+    const titleFont = `bold ${Math.max(18, Math.round(scale * 22))}px Trebuchet MS`;
+    const subFont = `${Math.max(14, Math.round(scale * 16))}px Trebuchet MS`;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = titleFont;
+    const titleLines = wrapText(title, maxW - 24);
+    ctx.font = subFont;
+    const subLines = wrapText(sub, maxW - 24);
+    const lineH = 24;
+    const h = 30 + (titleLines.length + subLines.length) * lineH;
+    const cx = window.innerWidth / 2;
+    const top = Math.round(window.innerHeight * 0.34) - h / 2;
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = 'rgba(5, 12, 28, 0.72)';
+    ctx.strokeStyle = 'rgba(120, 200, 255, 0.5)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(cx - maxW / 2, top, maxW, h, 12);
+    else ctx.rect(cx - maxW / 2, top, maxW, h);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = 'bold 14px Trebuchet MS';
+    ctx.fillStyle = 'rgba(120, 200, 255, 0.9)';
+    ctx.textAlign = 'left';
+    ctx.fillText(`${t.step}/3`, cx - maxW / 2 + 10, top + 14);
+    ctx.textAlign = 'center';
+    let y = top + 15 + lineH / 2;
+    ctx.font = titleFont;
+    ctx.fillStyle = '#ffffff';
+    titleLines.forEach((line) => { ctx.fillText(line, cx, y); y += lineH; });
+    ctx.font = subFont;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+    subLines.forEach((line) => { ctx.fillText(line, cx, y); y += lineH; });
+    ctx.restore();
+  }
+
+  // Animated thumb on the on-screen stick: before launch and for the first
+  // 5s of the thrust and steer steps (touch only, first run only).
+  renderJoystickHint() {
+    const t = this.tutorial;
+    if (!t || inputMode !== 'touch' || Input.MouseDown || this.won) return;
+    const preStart = !this.started;
+    if (!preStart && (!t.visible || t.step > 2 || t.stepMs > 5000)) return;
+    const phase = (performance.now() % 1600) / 1600;
+    const reach = joystickRadius * 0.75;
+    let angle = -Math.PI / 2;
+    let dist = reach;
+    if (preStart || t.step === 1) dist = reach * Math.min(1, phase * 1.6); // slide up and hold
+    else angle += Math.sin(phase * Math.PI * 2) * 1.1; // sweep left and right
+    const x = joystickCenter.x + Math.cos(angle) * dist;
+    const y = joystickCenter.y + Math.sin(angle) * dist;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = 'rgba(120, 200, 255, 0.35)';
+    ctx.strokeStyle = 'rgba(160, 225, 255, 0.9)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, joystickRadius * 0.32, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }
 
   // render
@@ -974,6 +1265,9 @@ class Game {
     // Ghost (drawn first so the player's own ship is on top) {
     this.renderGhost();
     // }
+    // Landing target ring (behind the ships) {
+    this.renderLandingRing();
+    // }
     // Scene {
     this.scene.render(ctx, this.Camera);
     // }
@@ -1006,9 +1300,12 @@ class Game {
         ctx.fillText('Mission Success!', Math.floor(window.innerWidth / 2), Math.floor(window.innerHeight / 4));
       }
     } else {
-      ctx.fillText('Press space or tap to start!', Math.floor(window.innerWidth / 2), Math.floor(window.innerHeight / 4));
-      ctx.font = hudFontMd;
-      ctx.fillText('On mobile, tap higher for thrust, lower half to rotate', Math.floor(window.innerWidth / 2), Math.floor(window.innerHeight / 4) + hudPx(30));
+      ctx.font = `bold ${Math.max(20, hudPx(28))}px Trebuchet MS`;
+      ctx.fillText(
+        inputMode === 'touch' ? 'Push the stick up to launch' : 'Press Space or ↑ to launch',
+        Math.floor(window.innerWidth / 2),
+        Math.floor(window.innerHeight / 4),
+      );
     }
     // timer + best time (top center) — always visible
     const timeCx = Math.floor(window.innerWidth / 2);
@@ -1070,7 +1367,7 @@ class Game {
         if (entry.name === playerName) ctx.fillStyle = 'rgba(255,215,0,0.9)';
         else if (ghostsEnabled() && this.ghost?.scoreId && this.ghost.scoreId === entry.id) ctx.fillStyle = 'rgba(140,230,255,0.9)';
         else ctx.fillStyle = 'rgba(255,255,255,0.55)';
-        ctx.fillText(`${i + 1}. ${entry.name}`, 10, y);
+        ctx.fillText(`${i + 1}. ${displayCallsign(entry.name)}`, 10, y);
         ctx.textAlign = 'right';
         ctx.fillText(this.formatTime(entry.time), lbRightX, y);
         ctx.textAlign = 'left';
@@ -1106,15 +1403,28 @@ class Game {
       const alpha = Math.min(this.invertPromptTimer / 500, 1);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.textAlign = 'center';
+      // Text sits above the flip arrow, which circles the ship at screen centre.
+      const textY = window.innerHeight / 2 - this.flipArrowRadius() - 24;
       ctx.font = hudFontLg;
       ctx.fillStyle = `rgba(255, 80, 80, ${alpha})`;
-      ctx.fillText('INVERT FOR LANDING', window.innerWidth / 2, window.innerHeight / 2 - 40);
-      ctx.font = hudFontMd;
+      ctx.fillText('INVERT FOR LANDING', window.innerWidth / 2, textY - 32);
+      // Which way to turn to get upright (rotation grows clockwise on screen).
+      const toUpright = ((270 - this.ship.rotation + 540) % 360) - 180;
+      let hint = 'Upright – hold it there';
+      if (Math.abs(toUpright) > 12) {
+        if (inputMode === 'touch') hint = 'Point the stick up';
+        else hint = toUpright > 0 ? 'Turn right (D / →)' : 'Turn left (A / ←)';
+        this.renderFlipArrow(toUpright > 0, alpha);
+      }
+      ctx.font = `${Math.max(16, hudPx(16))}px Trebuchet MS`;
       ctx.fillStyle = `rgba(255, 200, 80, ${alpha})`;
-      ctx.fillText('Rotate upright ↑ to prepare', window.innerWidth / 2, window.innerHeight / 2);
+      ctx.fillText(hint, window.innerWidth / 2, textY);
     }
+    // First-run tutorial
+    this.renderTutorial();
     // Render the joystick
     renderJoystick();
+    this.renderJoystickHint();
     // World-record confetti (screen-space, on top of everything)
     if (this.confetti.length > 0) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1174,7 +1484,7 @@ const GAME_URL = 'https://play.google.com/store/apps/details?id=com.crackerjax3.
 
 async function shareGame() {
   track('share_click');
-  const name = localStorage.getItem('starshipPlayerName') || 'Anonymous';
+  const name = displayCallsign(localStorage.getItem('starshipPlayerName') || 'Anonymous');
   const bestMs = parseFloat(localStorage.getItem('bestTime'));
   const rank = window._shareRank || null;
 
@@ -1220,10 +1530,27 @@ function formatTime(ms) {
 }
 
 // Build a leaderboard row with textContent so player names can never inject HTML.
-function fillScoreRow(tr, rank, entry) {
-  [rank, entry.name, formatTime(entry.time), entry.flights ?? 1].forEach((value) => {
+// Names go through moderation; tapping someone else's name offers to hide it
+// on this device (shows as their "Pilot ####" alias from then on).
+function fillScoreRow(tr, rank, entry, playerName = '') {
+  const shown = displayCallsign(entry.name);
+  [rank, shown, formatTime(entry.time), entry.flights ?? 1].forEach((value, col) => {
     const td = document.createElement('td');
     td.textContent = String(value);
+    const isMe = entry.name.toLowerCase() === String(playerName).toLowerCase();
+    if (col === 1 && !isMe && shown !== aliasFor(entry.name)) {
+      td.title = 'Tap to hide this name';
+      td.style.cursor = 'pointer';
+      td.addEventListener('click', () => {
+        // eslint-disable-next-line no-alert
+        if (!window.confirm(`Hide the callsign "${shown}" on this device? It will show as ${aliasFor(entry.name)}.`)) return;
+        hideCallsign(entry.name);
+        track('callsign_hidden');
+        td.textContent = aliasFor(entry.name);
+        td.title = '';
+        td.style.cursor = '';
+      }, { once: true });
+    }
     tr.appendChild(td);
   });
 }
@@ -1245,7 +1572,7 @@ function showScoreboard(scores, myTime, isWorldRecord) {
     scores.forEach((entry, i) => {
       const tr = document.createElement('tr');
       if (Math.round(entry.time) === Math.round(myTime)) tr.classList.add('highlight');
-      fillScoreRow(tr, i + 1, entry);
+      fillScoreRow(tr, i + 1, entry, localStorage.getItem('starshipPlayerName') || '');
       body.appendChild(tr);
     });
   }
@@ -1263,8 +1590,23 @@ window.addEventListener('load', () => {
   const playBtn = document.getElementById('play-btn');
   const closeBtn = document.getElementById('close-scoreboard-btn');
 
+  const nameError = document.getElementById('name-error');
+  const showNameError = (msg) => {
+    nameError.textContent = msg;
+    nameError.style.display = msg ? 'block' : 'none';
+  };
+  nameInput.addEventListener('input', () => showNameError(''));
+
   function confirmName() {
     const name = nameInput.value.trim() || 'Pilot';
+    const verdict = checkCallsign(name);
+    if (!verdict.ok) {
+      track('name_rejected', { reason: verdict.reason });
+      showNameError('That callsign isn\'t allowed. Please pick another one.');
+      nameInput.focus();
+      return;
+    }
+    showNameError('');
     localStorage.setItem('starshipPlayerName', name);
     track('name_set');
     nameOverlay.style.display = 'none';
@@ -1273,14 +1615,14 @@ window.addEventListener('load', () => {
   playBtn.addEventListener('click', confirmName);
   nameInput.addEventListener('keydown', (e) => { if (e.code === 'Enter') confirmName(); });
 
-  document.getElementById('continue-watch-btn').addEventListener('click',    () => window._continueWatchAd?.());
-  document.getElementById('continue-restart-btn').addEventListener('click', () => window._continueRestart?.());
   // Play Again wired up in the game load listener below
 
   const saved = localStorage.getItem('starshipPlayerName');
-  if (saved) {
+  if (saved && checkCallsign(saved).ok) {
     nameOverlay.style.display = 'none';
   } else {
+    // First visit, or a callsign saved before moderation that is no longer allowed.
+    if (saved) showNameError('Your callsign isn\'t allowed any more. Please pick a new one.');
     nameInput.focus();
   }
 });
@@ -1327,7 +1669,7 @@ window.addEventListener('load', () => {
           tr.classList.add('highlight');
           window._shareRank = i + 1; // store rank for share button
         }
-        fillScoreRow(tr, i + 1, entry);
+        fillScoreRow(tr, i + 1, entry, playerName);
         body.appendChild(tr);
       });
     }
@@ -1353,12 +1695,14 @@ window.addEventListener('load', () => {
 
   // restart wired after game is created — see below
   window._pauseRestartBtn = restartBtn;
-  window._openPauseMenu = openPauseMenu;
 
   usernameBtn.addEventListener('click', () => {
     pauseOverlay.style.display = 'none';
     const nameInput = document.getElementById('player-name-input');
     nameInput.value = localStorage.getItem('starshipPlayerName') || '';
+    const nameError = document.getElementById('name-error');
+    nameError.textContent = '';
+    nameError.style.display = 'none';
     document.getElementById('overlay-name').style.display = 'flex';
     nameInput.focus();
   });
@@ -1435,8 +1779,11 @@ window.addEventListener('load', () => {
       adPlaying = false;
     }
     previousFrame = 0;
-    game.reset();
+    game.restartRun('play_again');
   });
+
+  // Optional rewarded ad after a checkpoint resume
+  document.getElementById('crash-ad-btn').addEventListener('click', () => game.watchAdToRemovePenalty());
 
   // Share buttons
   document.getElementById('scoreboard-share-btn').addEventListener('click', shareGame);
@@ -1459,7 +1806,7 @@ window.addEventListener('load', () => {
   if (window._pauseRestartBtn) {
     window._pauseRestartBtn.addEventListener('click', () => {
       document.getElementById('overlay-pause').style.display = 'none';
-      game.reset();
+      game.restartRun('pause_menu');
     });
   }
   // Pause/resume game loop when app is backgrounded/foregrounded (native only)
