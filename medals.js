@@ -57,3 +57,9 @@ export function recordMedal(medal, storage) {
   try { store(storage)?.setItem(BEST_KEY, medal); } catch { /* ignore */ }
   return { best: medal, improved: true };
 }
+
+// Items gated by a medal ({ medal: 'silver' | 'gold', ... }) that the step
+// from `prev` to `next` best medal unlocks (e.g. liveries in cosmetics.js).
+export function newlyUnlocked(items, prev, next) {
+  return (items || []).filter((it) => it?.medal && atLeast(next, it.medal) && !atLeast(prev, it.medal));
+}

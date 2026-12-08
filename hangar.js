@@ -1,6 +1,7 @@
 import {
-  SLOTS, variantsFor, equipped, equip, isUnlocked, sprite, onCosmeticsChange,
+  SLOTS, variantsFor, equipped, equip, isUnlocked, sprite, onCosmeticsChange, medalRequirement,
 } from './cosmetics.js';
+import { MEDAL_INFO } from './medals.js';
 import {
   purchase, restorePurchases, getPrice, isOwned, onOwnershipChange, purchasesSupported,
 } from './inapppurchase.js';
@@ -17,6 +18,7 @@ let selected = null; // variant being previewed
 let busy = false;
 let toast = (msg) => console.log(msg);
 let onClose = null;
+let openedFrom = 'menu';
 
 function $(id) { return document.getElementById(id); }
 
@@ -80,7 +82,8 @@ function renderGrid() {
     const status = document.createElement('span');
     status.className = 'hangar-card-status';
     if (v.id === current.id) status.textContent = 'Equipped';
-    else if (isUnlocked(v)) status.textContent = 'Owned';
+    else if (isUnlocked(v)) status.textContent = v.medal ? 'Earned' : 'Owned';
+    else if (v.medal) status.textContent = `${MEDAL_INFO[v.medal].icon} ${medalRequirement(v)}`;
     else status.textContent = priceLabel(v.product);
     card.append(thumb, name, status);
     card.addEventListener('click', () => {
@@ -105,6 +108,10 @@ function renderAction() {
     btn.disabled = true;
   } else if (isUnlocked(v)) {
     btn.textContent = 'Equip';
+  } else if (v.medal) {
+    // Earned by flying, never sold.
+    btn.textContent = `Earn a ${medalRequirement(v)} to unlock`;
+    btn.disabled = true;
   } else {
     if (busy) btn.textContent = 'Loading…';
     else if (!purchasesSupported()) btn.textContent = 'Available in the app';
@@ -116,8 +123,8 @@ function renderBundle() {
   const owned = isOwned(COSMETICS_BUNDLE);
   els.bundle.disabled = owned || busy;
   els.bundle.textContent = owned
-    ? 'All liveries unlocked'
-    : `Unlock all liveries ${purchasesSupported() ? priceLabel(COSMETICS_BUNDLE) : '(app only)'}`;
+    ? 'All store liveries unlocked'
+    : `Unlock all store liveries ${purchasesSupported() ? priceLabel(COSMETICS_BUNDLE) : '(app only)'}`;
 }
 
 function render() {
@@ -146,16 +153,19 @@ async function onAction() {
   if (isUnlocked(v)) {
     equip(v.id);
     render();
-  } else {
+  } else if (!v.medal) {
     await buy(v.product);
     if (isUnlocked(v)) equip(v.id); // equip what they just bought
   }
 }
 
-export function openHangar(source = 'menu') {
+// `focus`: optional variant to preselect (e.g. a livery just unlocked).
+export function openHangar(source = 'menu', focus = null) {
   if (!els) return;
   track('store_open', { source });
-  selected = equipped(slot);
+  openedFrom = source;
+  if (focus) slot = focus.slot;
+  selected = focus || equipped(slot);
   els.overlay.style.display = 'flex';
   render();
 }
@@ -163,7 +173,7 @@ export function openHangar(source = 'menu') {
 export function closeHangar() {
   if (!els) return;
   els.overlay.style.display = 'none';
-  onClose?.();
+  onClose?.(openedFrom);
 }
 
 export function initHangar({ showToast, onClose: closeCb } = {}) {

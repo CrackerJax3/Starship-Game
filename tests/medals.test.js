@@ -59,3 +59,13 @@ test('garbage in storage is ignored', () => {
   s.setItem('bestMedal', 'platinum');
   assert.equal(bestMedal(s), null);
 });
+
+test('newlyUnlocked: only items crossed by the medal step', async () => {
+  const { newlyUnlocked } = await import('../medals.js');
+  const items = [{ id: 'a' }, { id: 's', medal: 'silver' }, { id: 'g', medal: 'gold' }];
+  assert.deepEqual(newlyUnlocked(items, null, 'bronze').map((i) => i.id), []);
+  assert.deepEqual(newlyUnlocked(items, 'bronze', 'silver').map((i) => i.id), ['s']);
+  assert.deepEqual(newlyUnlocked(items, null, 'gold').map((i) => i.id), ['s', 'g']);
+  assert.deepEqual(newlyUnlocked(items, 'silver', 'gold').map((i) => i.id), ['g']);
+  assert.deepEqual(newlyUnlocked(items, 'gold', 'gold').map((i) => i.id), []);
+});

@@ -1,9 +1,16 @@
 import Scene from './scenes.js';
 import GameObject from './gameobject.js';
-import Ship from './ship.js';
+import Ship, { setPhysicsMods } from './ship.js';
 import {
-  submitScore, getTopScores, submitGhost, fetchGhost,
+  submitScore, getTopScores, submitGhost, fetchGhost, getBoard, withFlights,
 } from './leaderboard.js';
+import { rankSummary, compactRows } from './board.js';
+import {
+  medalFor, nextMedal, bestMedal, recordMedal, newlyUnlocked, MEDAL_INFO,
+} from './medals.js';
+import {
+  dailyFor, dailyBest, recordDaily, dayKey,
+} from './daily.js';
 import {
   GhostRecorder, loadGhost, ghostPose, ghostCandidates, ghostsEnabled, setGhostsEnabled,
   saveLocalGhost, localGhost, FLAG_FULL, FLAG_TOP, FLAG_BOTTOM,
@@ -26,7 +33,9 @@ import {
   initPurchases, purchaseRemoveAds, isAdsRemoved, getPrice, ownedProducts, onOwnershipChange,
 } from './inapppurchase.js';
 import { REMOVE_ADS } from './products.js';
-import { initCosmetics, sprite, onCosmeticsChange } from './cosmetics.js';
+import {
+  initCosmetics, sprite, onCosmeticsChange, VARIANTS, isUnlocked,
+} from './cosmetics.js';
 import { initHangar, openHangar } from './hangar.js';
 import {
   checkCallsign, displayCallsign, aliasFor, hideCallsign,
@@ -43,6 +52,7 @@ const TUTORIAL_KEY = 'tutorialDone'; // first-run controls overlay finished
 const RING_TIP_KEY = 'ringTipShown'; // one-time "aim for the glowing ring" tip shown
 const CRASH_HOLD_MS = 900; // freeze-frame after a crash, with the reason, before resuming
 const GAME_NAME = 'Starship Launch Game 2';
+const WIN_SCREEN_DELAY_MS = 1400; // let the catch/landing moment play before the win screen
 let deathCount = 0; // crashes this session (self-destruct and restarts don't count)
 
 function readFlag(key) {
@@ -563,6 +573,9 @@ class Game {
       step: 1, visible: true, stepMs: 0, thrustMs: 0, turnMs: 0,
     };
     this.adOffer = null; // pending "Watch ad to remove +1s" offer
+    // Daily challenge ({ day, id, name, desc, mods } from daily.js) or null for
+    // normal runs. Survives restarts; changed only via setDaily().
+    this.daily = null;
     // object to store info on the current objective
     this.objective = {
       name: 'space', // the current objectives name
@@ -844,6 +857,8 @@ class Game {
 
   // Full restart that skips "press to start" and launches after a short countdown.
   restartRun(source) {
+    // A daily run that rolls past midnight UTC picks up the new day's modifier.
+    if (this.daily && this.daily.day !== dayKey()) this.setDailyMods(dailyFor());
     this.reset();
     this.started = true;
     this.launchTime = performance.now() + QUICK_COUNTDOWN_MS;
@@ -908,6 +923,25 @@ class Game {
     track('tutorial_complete');
   }
 
+  setDailyMods(daily) {
+    this.daily = daily;
+    setPhysicsMods(daily ? daily.mods : null);
+  }
+
+  // Enter/leave the daily challenge; starts a fresh run either way. Daily runs
+  // use modified physics, so they never race (or record) leaderboard ghosts
+  // and never submit to the global board (see handleWin).
+  setDaily(on) {
+    this.setDailyMods(on ? dailyFor() : null);
+    this.ghostRequest += 1; // drop any ghost load still in flight
+    this.ghost = null;
+    this.pendingGhost = null;
+    this.splitText = '';
+    track(on ? 'daily_start' : 'daily_leave', on ? { modifier: this.daily.id } : {});
+    this.restartRun(on ? 'daily' : 'leave_daily'); // reset() reloads the ghost for normal runs
+    if (on) showToast(`Daily challenge: ${this.daily.name} · local best only`, 3500);
+  }
+
   loadLeaderboard() {
     getTopScores(10).then((scores) => {
       this.topScores = scores;
@@ -919,7 +953,7 @@ class Game {
   // falling back to the player's own best run stored on this device.
   async loadGhost() {
     const request = ++this.ghostRequest;
-    if (!ghostsEnabled()) { this.ghost = null; return; }
+    if (!ghostsEnabled() || this.daily) { this.ghost = null; return; }
     const playerName = localStorage.getItem('starshipPlayerName') || '';
     let ghost = null;
     for (const entry of ghostCandidates(this.topScores, playerName)) { // eslint-disable-line no-restricted-syntax
@@ -1197,45 +1231,7 @@ class Game {
       }
       // handle win
       if (this.won) {
-        if (this.wonAt === null) {
-          this.wonAt = performance.now();
-          vibrate([100, 50, 100, 50, 600]);
-          stopAllSounds();
-          playSound('victory');
-          const finalTime = this.missionTime + this.penaltyMs;
-          const racedGhost = this.ghost && ghostsEnabled() ? this.ghost : null;
-          track('run_win', {
-            final_ms: Math.round(finalTime),
-            penalty_ms: Math.round(this.penaltyMs),
-            death_count: deathCount,
-            ghost: racedGhost ? racedGhost.source : 'none',
-            ghost_beaten: racedGhost ? Number(finalTime < racedGhost.time) : 0,
-          });
-          const playerName = submittableName(localStorage.getItem('starshipPlayerName') || 'Anonymous');
-          const isPersonalBest = this.bestTime === null || finalTime < this.bestTime;
-          const recording = isPersonalBest ? this.recorder.finish(this) : null;
-          if (isPersonalBest) {
-            this.bestTime = finalTime;
-            localStorage.setItem('bestTime', this.bestTime);
-            if (recording) saveLocalGhost({ name: playerName, time: Math.round(finalTime), ...recording });
-          }
-          submitScore(playerName, finalTime).then((scoreId) => {
-            // Upload the path so others can race it (personal bests only).
-            if (recording && typeof scoreId === 'string') submitGhost(scoreId, playerName, finalTime, recording);
-            getTopScores(10).then((scores) => {
-              this.topScores = scores;
-              const isWR = scores.length > 0
-                && scores[0].name.toLowerCase() === playerName.toLowerCase()
-                && Math.round(scores[0].time) === Math.round(finalTime);
-              if (isWR) {
-                this.confetti = spawnConfetti();
-                vibrate([100, 50, 100, 50, 100, 50, 100, 50, 800]);
-                playSound('worldrecord');
-              }
-              showScoreboard(scores, finalTime, isWR);
-            });
-          });
-        }
+        if (this.wonAt === null) this.handleWin();
       }
     } else if (this.input.KeyW || this.input.ArrowUp || this.input.Space) {
       this.started = true;
@@ -1247,6 +1243,79 @@ class Game {
     }
     if (this.confetti.length > 0) updateConfetti(this.confetti, deltaTime);
     this.updateCamera();
+  }
+
+  // A landing: save local bests and medal, submit normal runs to the global
+  // board (daily runs stay on this device), then show the win screen once the
+  // landing moment has played.
+  handleWin() {
+    this.wonAt = performance.now();
+    const { wonAt } = this;
+    vibrate([100, 50, 100, 50, 600]);
+    stopAllSounds();
+    playSound('victory');
+    const finalTime = this.missionTime + this.penaltyMs;
+    const racedGhost = this.ghost && ghostsEnabled() ? this.ghost : null;
+    track('run_win', {
+      final_ms: Math.round(finalTime),
+      penalty_ms: Math.round(this.penaltyMs),
+      death_count: deathCount,
+      ghost: racedGhost ? racedGhost.source : 'none',
+      ghost_beaten: racedGhost ? Number(finalTime < racedGhost.time) : 0,
+      daily: this.daily ? this.daily.id : 'none',
+    });
+    const playerName = submittableName(localStorage.getItem('starshipPlayerName') || 'Anonymous');
+    const medal = medalFor(finalTime);
+    const result = {
+      time: finalTime, medal, daily: this.daily, playerName, unlocked: [],
+    };
+    // Shown after a beat, unless the player restarted in the meantime.
+    const shown = new Promise((resolve) => {
+      setTimeout(() => {
+        if (this.wonAt !== wonAt) return;
+        showWinScreen(result);
+        resolve();
+      }, WIN_SCREEN_DELAY_MS);
+    });
+
+    if (this.daily) {
+      const d = recordDaily(finalTime, this.daily.day);
+      Object.assign(result, { prevBest: d.prevBest, isBest: d.isBest });
+      track('daily_win', { modifier: this.daily.id, final_ms: Math.round(finalTime), is_best: Number(d.isBest) });
+      return;
+    }
+
+    result.prevBest = this.bestTime;
+    result.isBest = this.bestTime === null || finalTime < this.bestTime;
+    const recording = result.isBest ? this.recorder.finish(this) : null;
+    if (result.isBest) {
+      this.bestTime = finalTime;
+      localStorage.setItem('bestTime', this.bestTime);
+      if (recording) saveLocalGhost({ name: playerName, time: Math.round(finalTime), ...recording });
+    }
+    const prevMedal = bestMedal();
+    if (recordMedal(medal).improved) {
+      track('medal_earned', { medal });
+      result.unlocked = newlyUnlocked(VARIANTS, prevMedal, medal);
+      result.unlocked.forEach((v) => track('livery_unlocked', { item: v.id, medal: v.medal }));
+    }
+
+    submitScore(playerName, finalTime).then(async (scoreId) => {
+      // Upload the path so others can race it (personal bests only).
+      if (recording && typeof scoreId === 'string') submitGhost(scoreId, playerName, finalTime, recording);
+      const scores = await getTopScores(10);
+      this.topScores = scores;
+      const isWR = scores.length > 0
+        && scores[0].name.toLowerCase() === playerName.toLowerCase()
+        && Math.round(scores[0].time) === Math.round(finalTime);
+      if (isWR && this.wonAt === wonAt) {
+        this.confetti = spawnConfetti();
+        vibrate([100, 50, 100, 50, 100, 50, 100, 50, 800]);
+        playSound('worldrecord');
+      }
+      await shown;
+      winBoardReady(isWR);
+    });
   }
 
   updateCamera() {
@@ -1640,18 +1709,29 @@ class Game {
     let centerY = timerY + Math.round(smallPx * 1.35);
     ctx.font = font(smallPx);
     ctx.textAlign = 'center';
-    ctx.fillStyle = this.won && this.bestTime !== null && this.missionTime === this.bestTime ? '#ffd700' : 'rgba(255,255,255,0.85)';
-    ctx.fillText(this.bestTime !== null ? `Best ${this.formatTime(this.bestTime)}` : 'Best --:--.--', timeCx, centerY);
-    // Own rank + the next place to beat (the full Top 10 lives in the menus,
-    // not over the flight).
-    const rankStr = rankLine(
-      rankTarget(this.topScores, localStorage.getItem('starshipPlayerName') || '', this.bestTime),
-      (ms) => this.formatTime(ms),
-    );
-    if (rankStr) {
+    if (this.daily) {
+      // Daily: its own local best and a label instead of the global rank line.
+      const dBest = dailyBest(this.daily.day);
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fillText(dBest !== null ? `Daily best ${this.formatTime(dBest)}` : 'Daily best --:--.--', timeCx, centerY);
       centerY += Math.round(smallPx * 1.3);
-      ctx.fillStyle = 'rgba(255,215,0,0.95)';
-      ctx.fillText(rankStr, timeCx, centerY);
+      ctx.font = font(smallPx, 'bold');
+      ctx.fillStyle = '#7fe3ff';
+      ctx.fillText(`DAILY · ${this.daily.name} (${this.daily.desc})`, timeCx, centerY);
+    } else {
+      ctx.fillStyle = this.won && this.bestTime !== null && this.missionTime === this.bestTime ? '#ffd700' : 'rgba(255,255,255,0.85)';
+      ctx.fillText(this.bestTime !== null ? `Best ${this.formatTime(this.bestTime)}` : 'Best --:--.--', timeCx, centerY);
+      // Own rank + the next place to beat (the full Top 10 lives in the menus,
+      // not over the flight).
+      const rankStr = rankLine(
+        rankTarget(this.topScores, localStorage.getItem('starshipPlayerName') || '', this.bestTime),
+        (ms) => this.formatTime(ms),
+      );
+      if (rankStr) {
+        centerY += Math.round(smallPx * 1.3);
+        ctx.fillStyle = 'rgba(255,215,0,0.95)';
+        ctx.fillText(rankStr, timeCx, centerY);
+      }
     }
     if (isAdsRemoved() && (this.checkpointInSpace || this.checkpointBoosterLanded)) {
       centerY += Math.round(smallPx * 1.3);
@@ -1914,32 +1994,185 @@ function fillScoreRow(tr, rank, entry, playerName = '') {
   });
 }
 
-function showScoreboard(scores, myTime, isWorldRecord) {
-  // Store rank for share button
-  const rankIdx = scores.findIndex(s => Math.round(s.time) === Math.round(myTime));
-  window._shareRank = rankIdx >= 0 ? rankIdx + 1 : null;
+let activeGame = null; // the Game, once created (menus are wired before it exists)
 
-  const body = document.getElementById('scoreboard-body');
-  const status = document.getElementById('scoreboard-status');
-  const wrBanner = document.getElementById('wr-banner');
-  wrBanner.style.display = isWorldRecord ? 'block' : 'none';
-  body.innerHTML = '';
-  if (scores.length === 0) {
-    status.textContent = 'No scores yet — Firebase not configured or you\'re the first!';
-  } else {
-    status.textContent = '';
-    scores.forEach((entry, i) => {
-      const tr = document.createElement('tr');
-      if (Math.round(entry.time) === Math.round(myTime)) tr.classList.add('highlight');
-      fillScoreRow(tr, i + 1, entry, localStorage.getItem('starshipPlayerName') || '');
-      body.appendChild(tr);
+// --- Leaderboard views (pause menu + win screen) ---
+const PERIOD_TABS = [['today', 'Today'], ['week', 'Week'], ['all', 'All-time']];
+let boardPeriod = 'all'; // last tab picked, shared by both views
+let boardRequest = 0; // newest board render wins
+
+function savedName() {
+  return localStorage.getItem('starshipPlayerName') || '';
+}
+
+function sameName(a, b) {
+  return String(a).toLowerCase() === String(b).toLowerCase();
+}
+
+function renderBoardTabs(container, onPick) {
+  container.replaceChildren(...PERIOD_TABS.map(([period, label]) => {
+    const b = document.createElement('button');
+    b.className = `board-tab${period === boardPeriod ? ' active' : ''}`;
+    b.textContent = label;
+    b.addEventListener('click', () => {
+      if (period === boardPeriod) return;
+      boardPeriod = period;
+      track('board_tab', { period });
+      renderBoardTabs(container, onPick);
+      onPick(period);
     });
+    return b;
+  }));
+}
+
+// Fill a leaderboard table for `boardPeriod`: the top rows plus the player's
+// own row (with neighbours) even when they're outside the top. Returns the
+// fetched board, or null if a newer render replaced this one.
+async function renderBoard(bodyId, statusId, top) {
+  boardRequest += 1;
+  const request = boardRequest;
+  const period = boardPeriod;
+  const body = document.getElementById(bodyId);
+  const status = document.getElementById(statusId);
+  status.textContent = 'Loading scores…';
+  body.replaceChildren();
+  const board = await getBoard(period);
+  const playerName = savedName();
+  const me = submittableName(playerName);
+  const idx = board.rows.findIndex((r) => sameName(r.name, me));
+  const shown = compactRows(board.rows, idx, top, 1);
+  const flights = await withFlights(shown.filter((r) => !r.gap).map((r) => r.entry));
+  if (request !== boardRequest) return null;
+  if (!board.rows.length) {
+    status.textContent = {
+      today: 'No landings today yet — be the first!',
+      week: 'No landings this week yet — be the first!',
+    }[period] || 'No scores yet — be the first!';
+    return board;
   }
-  document.getElementById('overlay-scoreboard').style.display = 'flex';
+  status.textContent = '';
+  let f = 0;
+  shown.forEach((r) => {
+    const tr = document.createElement('tr');
+    if (r.gap) {
+      const td = document.createElement('td');
+      td.colSpan = 4;
+      td.className = 'board-gap';
+      td.textContent = '···';
+      tr.appendChild(td);
+    } else {
+      if (sameName(r.entry.name, me)) tr.classList.add('highlight');
+      fillScoreRow(tr, r.rank, flights[f], playerName);
+      f += 1;
+    }
+    body.appendChild(tr);
+  });
+  if (period === 'all' && idx >= 0) window._shareRank = idx + 1; // share text
+  return board;
+}
+
+// --- Win screen ---
+let winResult = null; // the result handed to showWinScreen (see Game.handleWin)
+
+function $(id) { return document.getElementById(id); }
+
+function signedSeconds(ms) {
+  return `${ms < 0 ? '−' : '+'}${(Math.abs(ms) / 1000).toFixed(2)}s`;
+}
+
+// One line comparing the run with the player's previous best.
+function deltaLine(r) {
+  if (r.prevBest === null || r.prevBest === undefined) return { text: r.daily ? 'First daily landing today!' : 'First landing · new best!', best: true };
+  if (r.isBest) return { text: `New best! ${signedSeconds(r.time - r.prevBest)}`, best: true };
+  return { text: `${signedSeconds(r.time - r.prevBest)} vs best ${formatTime(r.prevBest)}`, best: false };
+}
+
+// Rank + gap to the next place for the current tab, then the table.
+async function refreshWinBoard() {
+  const r = winResult;
+  if (!r || r.daily) return;
+  const board = await renderBoard('scoreboard-body', 'scoreboard-status', 5);
+  if (!board || winResult !== r) return;
+  const sum = rankSummary(board.rows, r.playerName, r.time);
+  const where = { today: 'today', week: 'this week', all: 'all-time' }[boardPeriod];
+  const rankEl = $('win-rank');
+  const gapEl = $('win-gap');
+  if (!sum.rank) {
+    rankEl.textContent = 'Rank unavailable';
+    gapEl.textContent = 'Offline? Your time is saved on this device.';
+  } else if (board.truncated && !sum.onBoard && sum.rank > board.rows.length) {
+    rankEl.textContent = `Outside the top ${board.rows.length} ${where}`;
+    gapEl.textContent = '';
+  } else {
+    rankEl.textContent = `#${sum.rank} of ${sum.total} ${where}`;
+    gapEl.textContent = sum.ahead
+      ? `${(sum.ahead.gapMs / 1000).toFixed(2)}s behind #${sum.ahead.rank} ${displayCallsign(sum.ahead.name)}`
+      : 'Top of the board!';
+  }
+}
+
+function showWinScreen(r) {
+  winResult = r;
+  window._shareRank = null;
+  $('wr-banner').style.display = 'none';
+  $('win-mode').textContent = r.daily ? `📅 Daily challenge · ${r.daily.name} (${r.daily.desc})` : 'Booster and ship caught!';
+  $('win-mode').classList.toggle('daily', Boolean(r.daily));
+  $('win-time').textContent = formatTime(r.time);
+  const delta = deltaLine(r);
+  $('win-delta').textContent = delta.text;
+  $('win-delta').classList.toggle('best', delta.best);
+
+  const info = MEDAL_INFO[r.medal];
+  const medalEl = $('win-medal');
+  medalEl.replaceChildren();
+  const icon = document.createElement('span');
+  icon.className = 'win-medal-icon';
+  icon.textContent = info.icon;
+  const label = document.createElement('span');
+  label.textContent = info.label;
+  label.style.color = info.colour;
+  medalEl.append(icon, label);
+  // Next medal up, and whether it still unlocks a livery.
+  const next = nextMedal(r.time);
+  let nextText = '';
+  if (next) {
+    const livery = !r.daily && VARIANTS.some((v) => v.medal === next.medal && !isUnlocked(v));
+    nextText = `${(next.gapMs / 1000).toFixed(2)}s faster for ${MEDAL_INFO[next.medal].label}${livery ? ' · unlocks a livery' : ''}`;
+  }
+  $('win-next').textContent = nextText;
+
+  const liveryBtn = $('win-livery-btn');
+  if (r.unlocked.length) {
+    liveryBtn.textContent = `🎨 New livery unlocked: ${r.unlocked.map((v) => v.name).join(', ')} — equip in Hangar`;
+    liveryBtn.style.display = '';
+  } else {
+    liveryBtn.style.display = 'none';
+  }
+
+  $('win-daily-btn').textContent = r.daily ? 'Normal run' : `📅 Daily: ${dailyFor().name}`;
+  $('win-board').style.display = r.daily ? 'none' : '';
+  if (r.daily) {
+    $('win-rank').textContent = `Daily best ${formatTime(r.isBest ? r.time : r.prevBest)}`;
+    $('win-gap').textContent = 'Daily runs stay on this device — not on the global board.';
+  } else {
+    $('win-rank').textContent = 'Rank …';
+    $('win-gap').textContent = '';
+    $('scoreboard-status').textContent = 'Submitting…';
+    $('scoreboard-body').replaceChildren();
+    renderBoardTabs($('win-tabs'), () => refreshWinBoard());
+  }
+  $('overlay-scoreboard').style.display = 'flex';
+}
+
+// Called once the score is submitted (normal runs).
+function winBoardReady(isWorldRecord) {
+  if (!winResult) return; // already left the win screen
+  $('wr-banner').style.display = isWorldRecord ? 'block' : 'none';
+  refreshWinBoard();
 }
 
 function hideScoreboard() {
-  document.getElementById('overlay-scoreboard').style.display = 'none';
+  $('overlay-scoreboard').style.display = 'none';
 }
 
 // --- Name entry setup ---
@@ -1995,6 +2228,23 @@ window.addEventListener('load', () => {
   const usernameBtn = document.getElementById('pause-username-btn');
   const noAdsBtn = document.getElementById('pause-noads-btn');
   const hangarBtn = document.getElementById('pause-hangar-btn');
+  const dailyBtn = document.getElementById('pause-daily-btn');
+
+  // Daily challenge entry: names today's modifier and the local best.
+  function updateDailyBtn() {
+    if (activeGame?.daily) {
+      dailyBtn.textContent = 'Leave daily challenge';
+      return;
+    }
+    const d = dailyFor();
+    const best = dailyBest(d.day);
+    dailyBtn.textContent = `📅 Daily challenge: ${d.name}${best !== null ? ` · ✓ ${formatTime(best)}` : ''}`;
+  }
+  dailyBtn.addEventListener('click', () => {
+    if (!activeGame) return;
+    pauseOverlay.style.display = 'none';
+    activeGame.setDaily(!activeGame.daily);
+  });
 
   function updateNoAdsBtn() {
     if (isAdsRemoved()) {
@@ -2009,29 +2259,14 @@ window.addEventListener('load', () => {
   }
   updateNoAdsBtn();
 
-  async function openPauseMenu() {
+  const pauseBoard = () => renderBoard('pause-scoreboard-body', 'pause-scoreboard-status', 10);
+
+  function openPauseMenu() {
     track('leaderboard_open');
-    const status = document.getElementById('pause-scoreboard-status');
-    const body = document.getElementById('pause-scoreboard-body');
-    status.textContent = 'Loading scores…';
-    body.innerHTML = '';
+    updateDailyBtn();
+    renderBoardTabs(document.getElementById('pause-tabs'), pauseBoard);
     pauseOverlay.style.display = 'flex';
-    const scores = await getTopScores(10);
-    const playerName = localStorage.getItem('starshipPlayerName') || '';
-    if (scores.length === 0) {
-      status.textContent = 'No scores yet — be the first!';
-    } else {
-      status.textContent = '';
-      scores.forEach((entry, i) => {
-        const tr = document.createElement('tr');
-        if (entry.name === playerName) {
-          tr.classList.add('highlight');
-          window._shareRank = i + 1; // store rank for share button
-        }
-        fillScoreRow(tr, i + 1, entry, playerName);
-        body.appendChild(tr);
-      });
-    }
+    pauseBoard();
   }
 
   function togglePauseMenu() {
@@ -2079,7 +2314,11 @@ window.addEventListener('load', () => {
 
   initHangar({
     showToast,
-    onClose: () => openPauseMenu(), // back to the menu it was opened from
+    // back to the screen it was opened from
+    onClose: (from) => {
+      if (from === 'win') document.getElementById('overlay-scoreboard').style.display = 'flex';
+      else openPauseMenu();
+    },
   });
   hangarBtn.addEventListener('click', () => {
     pauseOverlay.style.display = 'none';
@@ -2121,6 +2360,7 @@ window.addEventListener('load', () => {
   document.body.append(canvas);
 
   const game = new Game();
+  activeGame = game;
   // dev-only test hook (screenshots); stripped from production builds
   if (import.meta.env?.DEV) { window.__game = game; window.__input = Input; } // eslint-disable-line no-underscore-dangle
   // Re-skin when the player equips something, or when ownership changes (a
@@ -2128,9 +2368,11 @@ window.addEventListener('load', () => {
   onCosmeticsChange(() => game.applyCosmetics());
   onOwnershipChange(() => game.applyCosmetics());
 
-  // Play Again button — show interstitial after every win (skipped for ad-free users)
-  document.getElementById('close-scoreboard-btn').addEventListener('click', async () => {
+  // Leaving the win screen to fly (Fly again / daily switch): counts the win
+  // for the ad caps and may show an interstitial (skipped for ad-free users).
+  async function leaveWinScreen(next) {
     hideScoreboard();
+    winResult = null;
     recordWin();
     // Interstitials are capped (first win free, then every 2nd win, minimum gap)
     // and come from a preloaded ad, so there is no waiting spinner.
@@ -2140,7 +2382,20 @@ window.addEventListener('load', () => {
       adPlaying = false;
     }
     previousFrame = 0;
-    game.restartRun('play_again');
+    next();
+  }
+  // Fly again: quick restart in the same mode (normal or daily).
+  document.getElementById('close-scoreboard-btn').addEventListener('click', () => {
+    leaveWinScreen(() => game.restartRun('play_again'));
+  });
+  // Switch between the daily challenge and normal runs.
+  document.getElementById('win-daily-btn').addEventListener('click', () => {
+    leaveWinScreen(() => game.setDaily(!game.daily));
+  });
+  // A livery just unlocked by a medal: open the Hangar on it. Back returns here.
+  document.getElementById('win-livery-btn').addEventListener('click', () => {
+    hideScoreboard();
+    openHangar('win', winResult?.unlocked?.[0] || null);
   });
 
   // Optional rewarded ad after a checkpoint resume

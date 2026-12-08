@@ -325,6 +325,40 @@
 			margin: 0;
 		}
 
+		/* Today / Week / All-time tabs (pause menu + win screen) */
+		.board-tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+		.board-tab {
+			flex: 1; padding: 7px 4px; min-height: 36px; font-family: var(--font-ui); font-size: 0.9em;
+			background: rgba(255, 255, 255, 0.06); color: rgba(255, 255, 255, 0.7);
+			border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 6px; cursor: pointer;
+			touch-action: manipulation;
+		}
+		.board-tab.active { background: rgba(29, 115, 255, 0.45); border-color: rgba(29, 115, 255, 0.8); color: #fff; }
+		td.board-gap { text-align: center; color: rgba(255, 255, 255, 0.35); padding: 0 !important; line-height: 1; }
+		.btn-daily { border-color: rgba(127, 227, 255, 0.55); color: #bff1ff; }
+
+		/* Win screen: everything above the fold on a 360x800 phone */
+		#overlay-scoreboard .win-box { padding: 18px 18px 16px; }
+		.win-box p { margin-bottom: 0; }
+		.win-mode { font-size: 0.95em !important; color: #8fffc0 !important; letter-spacing: 0.5px; }
+		.win-mode.daily { color: #7fe3ff !important; }
+		.win-time { font-size: 2.6em; font-weight: 700; line-height: 1.1; letter-spacing: 1px; }
+		.win-delta { font-size: 1.05em !important; color: rgba(255, 255, 255, 0.8) !important; margin-bottom: 8px !important; }
+		.win-delta.best { color: #ffd700 !important; font-weight: 700; }
+		.win-stats { display: flex; gap: 8px; margin-bottom: 4px; }
+		.win-stat {
+			flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px;
+			padding: 4px 6px; background: rgba(255, 255, 255, 0.06); border-radius: 8px; font-size: 1.05em; font-weight: 700;
+		}
+		.win-medal-icon { font-size: 1.5em; line-height: 1; }
+		.win-sub { font-size: 0.9em !important; color: rgba(255, 255, 255, 0.7) !important; }
+		.win-sub:empty { display: none; }
+		.win-livery { width: 100%; margin: 6px 0 0; font-size: 0.9em; border-color: #ffd700; background: rgba(255, 215, 0, 0.12); white-space: normal; }
+		#win-board { margin-top: 8px; }
+		#overlay-scoreboard #scoreboard-table { margin-bottom: 8px; }
+		#overlay-scoreboard #scoreboard-status:empty { display: none; }
+		.btn-fly { display: block; width: 100%; margin: 0 0 8px; min-height: 56px; font-size: 1.35em; font-weight: 700; letter-spacing: 1px; }
+
 		/* Checkpoint resume toast */
 		#crash-toast {
 			position: fixed;
@@ -454,6 +488,7 @@
 	<div id="overlay-pause" class="overlay" style="display:none">
 		<div class="overlay-box">
 			<h2>🏆 Leaderboard</h2>
+			<div class="board-tabs" id="pause-tabs"></div>
 			<p id="pause-scoreboard-status">Loading scores…</p>
 			<table id="pause-scoreboard-table">
 				<thead>
@@ -469,6 +504,7 @@
 			<p class="lb-hint">Tap a name to hide it on this device.</p>
 			<div class="pause-menu-buttons">
 				<button class="btn" id="pause-restart-btn">Restart</button>
+				<button class="btn btn-daily" id="pause-daily-btn">📅 Daily challenge</button>
 				<button class="btn" id="pause-username-btn">Callsign</button>
 				<button class="btn" id="pause-share-btn">Share</button>
 				<button class="btn" id="pause-hangar-btn">Hangar</button>
@@ -508,28 +544,42 @@
 		</div>
 	</div>
 
-	<!-- Scoreboard overlay — shown after winning -->
+	<!-- Win screen (overlay-scoreboard) — shown after a landing. Filled by
+	     showWinScreen() in main.js; names only ever go in via textContent. -->
 	<div id="overlay-scoreboard" class="overlay" style="display:none">
-		<div class="overlay-box">
+		<div class="overlay-box win-box">
 			<div id="wr-banner" style="display:none">
 				<p id="wr-title">🌍 NEW WORLD RECORD!</p>
 			</div>
-			<h2>🏆 Leaderboard</h2>
-			<p id="scoreboard-status">Loading scores…</p>
-			<table id="scoreboard-table">
-				<thead>
-					<tr>
-						<th>#</th>
-						<th>Name</th>
-						<th>Time</th>
-						<th>Flights</th>
-					</tr>
-				</thead>
-				<tbody id="scoreboard-body"></tbody>
-			</table>
+			<p id="win-mode" class="win-mode"></p>
+			<div id="win-time" class="win-time"></div>
+			<p id="win-delta" class="win-delta"></p>
+			<div class="win-stats">
+				<div class="win-stat" id="win-medal"></div>
+				<div class="win-stat" id="win-rank"></div>
+			</div>
+			<p id="win-gap" class="win-sub"></p>
+			<p id="win-next" class="win-sub"></p>
+			<button class="btn win-livery" id="win-livery-btn" style="display:none"></button>
+			<div id="win-board">
+				<div class="board-tabs" id="win-tabs"></div>
+				<p id="scoreboard-status"></p>
+				<table id="scoreboard-table">
+					<thead>
+						<tr>
+							<th>#</th>
+							<th>Name</th>
+							<th>Time</th>
+							<th>Flights</th>
+						</tr>
+					</thead>
+					<tbody id="scoreboard-body"></tbody>
+				</table>
+			</div>
+			<button class="btn btn-primary btn-fly" id="close-scoreboard-btn">Fly again</button>
 			<div class="scoreboard-buttons">
 				<button class="btn" id="scoreboard-share-btn">Share</button>
-				<button class="btn btn-primary" id="close-scoreboard-btn">Play Again</button>
+				<button class="btn btn-daily" id="win-daily-btn">📅 Daily</button>
 			</div>
 		</div>
 	</div>

@@ -1,6 +1,7 @@
 import { isOwned } from './inapppurchase.js';
 import { COSMETICS_BUNDLE } from './products.js';
 import { track } from './analytics.js';
+import { bestMedal, atLeast, MEDAL_INFO } from './medals.js';
 
 // Cosmetics change only how things look, never how they fly, so leaderboard
 // times stay comparable.
@@ -9,6 +10,9 @@ import { track } from './analytics.js';
 // brightness is mapped from `dark` to `light`) or, once real art exists, points
 // at its own image (`src`, same size and orientation as the base sprite).
 // `product` is the catalog ID in products.js; free variants have none.
+// `medal` variants are free and unlock on this device once the player's best
+// medal (normal runs, see medals.js) reaches that tier. Never sold, and not
+// part of the store bundle.
 
 export const SLOTS = [
   { id: 'starship', name: 'Starship' },
@@ -21,10 +25,12 @@ export const VARIANTS = [
   { id: 'starship_stainless', slot: 'starship', name: 'Stainless', product: 'skin_starship_stainless', palette: { dark: '#7c8288', light: '#ffffff' } },
   { id: 'starship_gold', slot: 'starship', name: 'Gold Foil', product: 'skin_starship_gold', palette: { dark: '#a87400', light: '#fff2b0' } },
   { id: 'starship_mars', slot: 'starship', name: 'Mars Red', product: 'skin_starship_mars', palette: { dark: '#8a1c0c', light: '#ffc2a8' } },
+  { id: 'starship_medal_gold', slot: 'starship', name: 'Gold Medal', medal: 'gold', palette: { dark: '#7a5200', light: '#fff4c2' }, glow: '#ffcc33' },
 
   { id: 'booster_default', slot: 'booster', name: 'Factory' },
   { id: 'booster_gold', slot: 'booster', name: 'Gold Foil', product: 'skin_booster_gold', palette: { dark: '#3d2a00', light: '#ffd65c' } },
   { id: 'booster_midnight', slot: 'booster', name: 'Midnight', product: 'skin_booster_midnight', palette: { dark: '#04060c', light: '#45577d' } },
+  { id: 'booster_medal_silver', slot: 'booster', name: 'Silver Medal', medal: 'silver', palette: { dark: '#4a5d75', light: '#e6f4ff' }, glow: '#a8dcff' },
 
   { id: 'starlink_default', slot: 'starlink', name: 'Standard' },
   { id: 'starlink_gold', slot: 'starlink', name: 'Gold', product: 'skin_starlink_gold', palette: { dark: '#6b4a00', light: '#ffe27a' } },
@@ -44,11 +50,18 @@ export function variantsFor(slot) {
 }
 
 function defaultFor(slot) {
-  return VARIANTS.find((v) => v.slot === slot && !v.product);
+  return VARIANTS.find((v) => v.slot === slot && !v.product && !v.medal);
 }
 
 export function isUnlocked(v) {
-  return Boolean(v) && (!v.product || isOwned(v.product) || isOwned(COSMETICS_BUNDLE));
+  if (!v) return false;
+  if (v.medal) return atLeast(bestMedal(), v.medal);
+  return !v.product || isOwned(v.product) || isOwned(COSMETICS_BUNDLE);
+}
+
+// "Silver medal" etc., for locked medal liveries.
+export function medalRequirement(v) {
+  return v?.medal ? `${MEDAL_INFO[v.medal].label} medal` : '';
 }
 
 // ── Equip state ──────────────────────────────────────────────────────────────
