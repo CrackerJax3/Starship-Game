@@ -1,6 +1,8 @@
 # Art-style redo: proposal (not implemented)
 
-Status: proposal only, for Jackson's decision. Nothing in this branch redraws the core sprites.
+**Decision (Dec 8, 2026): Jackson is keeping the current art look. The art-style redo (including option A) is dropped for now.** The rest of this document is kept for reference only.
+
+Status: proposal only. Nothing in this branch redraws the core sprites.
 
 ## Problem
 The game mixes three looks:
@@ -29,6 +31,5 @@ Bundle 4 added code-drawn effects (gradient exhaust, debris, shockwave, soft sta
 - Risk: hitbox and landing-window tuning depend on sprite sizes. Keep the same pixel dimensions and anchor points to avoid changing gameplay.
 - Keep the "Unofficial fan game. Not affiliated with SpaceX." line and avoid SpaceX logos or trade dress on the new art.
 
-## Decision needed from Jackson
-- Pick A, B or C (or "not now").
-- Who makes the art: AI-generated with cleanup, a hired artist, or him.
+## Decision
+- Dec 8, 2026: keep the current look; no redo. Only the code-drawn effects from bundle 4 (and the longer launch plume) change the visuals.
