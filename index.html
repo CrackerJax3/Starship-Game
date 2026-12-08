@@ -4,7 +4,7 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-	<title>SpaceX Starship Lander Game (Unofficial)</title>
+	<title>Starship Launch Game 2</title>
 	<!-- Bundled display font (Rajdhani, SIL OFL 1.1 – public/fonts/Rajdhani-OFL.txt) -->
 	<link rel="preload" href="/fonts/rajdhani-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
 	<link rel="preload" href="/fonts/rajdhani-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -286,6 +286,32 @@
 		.pause-menu-buttons .btn {
 			width: 100%;
 			margin: 0;
+			min-height: 44px;
+			white-space: normal; /* never truncate labels like "No Ads <price>" */
+		}
+		/* Phones (Android WebView included): the stacked sheet must fit or
+		   scroll; the global overflow:hidden would otherwise cut buttons off. */
+		#overlay-pause .overlay-box,
+		#overlay-scoreboard .overlay-box {
+			max-height: 96vh;
+			max-height: 96dvh;
+			overflow-y: auto;
+			touch-action: pan-y;
+		}
+		@media (max-width: 480px), (max-height: 760px) {
+			.overlay-box { padding: 22px 18px; }
+			.overlay-box h1 { font-size: 1.55em; }
+			#overlay-pause .overlay-box { min-width: 0; }
+			#overlay-pause h2 { margin-bottom: 8px; }
+			#pause-scoreboard-table, #scoreboard-table { margin-bottom: 10px; }
+			#pause-scoreboard-table td, #scoreboard-table td { padding: 4px 6px; }
+			.pause-menu-buttons { gap: 6px; }
+			.pause-menu-buttons .btn { min-height: 40px; padding: 8px 12px; }
+		}
+		.disclaimer {
+			font-size: 0.8em !important;
+			color: rgba(255, 255, 255, 0.5) !important;
+			margin: 0 0 14px !important;
 		}
 
 		/* Scoreboard action buttons row */
@@ -450,6 +476,7 @@
 				<button class="btn" id="pause-noads-btn">No Ads</button>
 				<button class="btn btn-primary" id="pause-resume-btn">Continue</button>
 			</div>
+			<p class="disclaimer" style="margin:10px 0 0 !important">Unofficial fan game. Not affiliated with SpaceX.</p>
 		</div>
 	</div>
 
@@ -472,7 +499,8 @@
 	<!-- Name entry overlay — shown on first visit -->
 	<div id="overlay-name" class="overlay">
 		<div class="overlay-box">
-			<h1>Starship Lander</h1>
+			<h1>Starship Launch Game 2</h1>
+			<p class="disclaimer">Unofficial fan game. Not affiliated with SpaceX.</p>
 			<p>Enter your callsign to appear on the global leaderboard.</p>
 			<input type="text" id="player-name-input" maxlength="20" placeholder="Your callsign..." autocomplete="off" />
 			<p id="name-error" role="alert" style="display:none;color:#ff8a80;margin:-8px 0 12px;font-size:0.9em;"></p>

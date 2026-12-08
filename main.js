@@ -1,6 +1,5 @@
 import Scene from './scenes.js';
 import GameObject from './gameobject.js';
-import Particle from './particle.js';
 import Ship from './ship.js';
 import {
   submitScore, getTopScores, submitGhost, fetchGhost,
@@ -20,6 +19,10 @@ import { playSound, setThrust, stopAllSounds, stopAllExcept } from './sounds.js'
 import { font, loadFonts } from './fonts.js';
 import { rankTarget, rankLine } from './rank.js';
 import {
+  Fx, StarField, Clouds, drawExhaust, airDensity, renderSun, renderSky,
+} from './effects.js';
+import { crashReason, tiltOff, CAPTURE_HALF_PX } from './crash.js';
+import {
   initPurchases, purchaseRemoveAds, isAdsRemoved, getPrice, ownedProducts, onOwnershipChange,
 } from './inapppurchase.js';
 import { REMOVE_ADS } from './products.js';
@@ -38,6 +41,8 @@ const LAUNCH_COUNTDOWN_MS = 5000; // first launch of a session (player-started)
 const QUICK_COUNTDOWN_MS = 2000; // retry after a full restart (starts by itself)
 const TUTORIAL_KEY = 'tutorialDone'; // first-run controls overlay finished
 const RING_TIP_KEY = 'ringTipShown'; // one-time "aim for the glowing ring" tip shown
+const CRASH_HOLD_MS = 900; // freeze-frame after a crash, with the reason, before resuming
+const GAME_NAME = 'Starship Launch Game 2';
 let deathCount = 0; // crashes this session (self-destruct and restarts don't count)
 
 function readFlag(key) {
@@ -69,14 +74,18 @@ function vibrate(pattern) {
 
 // Which control text to show: 'touch' (on-screen stick) or 'keyboard'.
 // Starts from the device type and follows whatever the player last used.
+// True after a key press (hides the on-screen stick until the pointer is used).
+let keyboardActive = false;
 let inputMode = (window.matchMedia?.('(pointer: coarse)').matches
   || (navigator.maxTouchPoints > 0 && window.innerWidth < 768)) ? 'touch' : 'keyboard';
-window.addEventListener('touchstart', () => { inputMode = 'touch'; }, { passive: true });
+window.addEventListener('touchstart', () => { inputMode = 'touch'; keyboardActive = false; }, { passive: true });
+window.addEventListener('mousedown', () => { keyboardActive = false; });
 
 // keydown event listener (we only need the code property of the event object)
 window.addEventListener('keydown', ({ code }) => {
   if (overlayVisible()) return;
   inputMode = 'keyboard';
+  keyboardActive = true;
   Input[code] = true;
 });
 window.addEventListener('keyup', ({ code }) => {
@@ -177,20 +186,99 @@ function setPosition(e) {
   }
 }
 
-// Function to render the joystick
-function renderJoystick() {
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.3)'; // Joystick background with reduced opacity
+// --- On-screen stick ---
+// Hidden on menus, after a win, during the crash hold and cutscenes, and
+// while the keyboard is in use. When nobody is touching it, it shrinks to a
+// small faint ring (smaller still in space) so it doesn't cover the view.
+let stickVis = 0; // 0 hidden .. 1 shown (eased)
+let stickActive = 0; // 0 idle .. 1 being touched (eased)
+let stickLastT = 0;
+function joystickWanted(game) {
+  if (overlayVisible() || game.won || game.crashHold) return false;
+  if (keyboardActive && !Input.MouseDown) return false;
+  if (game.launched && !game.objective.controlShip) return false; // cutscenes
+  return true;
+}
+// Current drawn radius of the base (used by the flip hint too).
+function stickDrawRadius(game) {
+  const idle = game.ship.y < -15000 ? 0.5 : 0.62;
+  return joystickRadius * (idle + (1 - idle) * stickActive);
+}
+function renderJoystick(game, engineFiring) {
+  const now = performance.now();
+  const dt = Math.min(0.1, (now - (stickLastT || now)) / 1000);
+  stickLastT = now;
+  const show = joystickWanted(game);
+  stickVis += ((show ? 1 : 0) - stickVis) * Math.min(1, dt * 10);
+  const touching = show && Input.MouseDown;
+  stickActive += ((touching ? 1 : 0) - stickActive) * Math.min(1, dt * 14);
+  if (stickVis < 0.02) return;
+  const R = stickDrawRadius(game);
+  const cx = joystickCenter.x;
+  const cy = joystickCenter.y;
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.globalAlpha = stickVis * (0.6 + 0.4 * stickActive);
+  // base: dark glass disc with a rim and a thrust chevron at the top
+  const bg = ctx.createRadialGradient(cx, cy, R * 0.2, cx, cy, R);
+  bg.addColorStop(0, 'rgba(10, 18, 34, 0.18)');
+  bg.addColorStop(1, 'rgba(10, 18, 34, 0.42)');
+  ctx.fillStyle = bg;
   ctx.beginPath();
-  ctx.arc(joystickCenter.x, joystickCenter.y, joystickRadius, 0, Math.PI * 2);
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
   ctx.fill();
-
-  // Draw the joystick handle
-  const handleX = Input.x || joystickCenter.x;
-  const handleY = Input.y || joystickCenter.y;
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.5)'; // Joystick handle with reduced opacity
+  ctx.strokeStyle = 'rgba(200, 225, 255, 0.35)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255, 190, 90, 0.7)';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.arc(handleX, handleY, joystickRadius / 2, 0, Math.PI * 2);
+  ctx.moveTo(cx - R * 0.14, cy - R * 0.78);
+  ctx.lineTo(cx, cy - R * 0.9);
+  ctx.lineTo(cx + R * 0.14, cy - R * 0.78);
+  ctx.stroke();
+  // thumb: offset scaled with the drawn size so it stays inside the base
+  let tx = cx;
+  let ty = cy;
+  if (touching && Input.x !== undefined) {
+    const k = R / joystickRadius;
+    tx = cx + (Input.x - cx) * k;
+    ty = cy + (Input.y - cy) * k;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(tx, ty);
+    ctx.stroke();
+  }
+  const tr = R * 0.42;
+  if (engineFiring) {
+    ctx.shadowColor = 'rgba(255, 150, 40, 0.95)';
+    ctx.shadowBlur = 16;
+  }
+  const tg = ctx.createRadialGradient(tx - tr * 0.35, ty - tr * 0.4, tr * 0.1, tx, ty, tr);
+  tg.addColorStop(0, '#f6f9ff');
+  tg.addColorStop(0.55, '#aebdd2');
+  tg.addColorStop(1, '#5f7290');
+  ctx.fillStyle = tg;
+  ctx.beginPath();
+  ctx.arc(tx, ty, tr, 0, Math.PI * 2);
   ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = engineFiring ? 'rgba(255, 170, 60, 0.95)' : 'rgba(20, 30, 50, 0.45)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  // grip ridges
+  ctx.strokeStyle = 'rgba(30, 45, 70, 0.22)';
+  ctx.lineWidth = 1.5;
+  [0.62, 0.36].forEach((f) => {
+    ctx.beginPath();
+    ctx.arc(tx, ty, tr * f, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+  ctx.restore();
 }
 
 // Add event listeners for mouse and touch events
@@ -242,6 +330,13 @@ const Images = {
   ground: img('./images/Ground.png'),
   earth: img('./images/Earth1.png'),
   arrow_white: img('./images/Arrow White.png'),
+  sun: img('./StarshipSprites/sun.png'),
+  clouds: [
+    img('./StarshipSprites/cloud1.png'),
+    img('./StarshipSprites/cloud2.png'),
+    img('./StarshipSprites/cloud3.png'),
+    img('./StarshipSprites/3clouds.png'),
+  ],
 };
 
 // Equipped cosmetics are built from these base sprites (see cosmetics.js).
@@ -308,10 +403,19 @@ function alertPulse(ageMs) {
   if (ageMs < 250) return 1.25 - 0.25 * (ageMs / 250);
   return 1 + 0.05 * Math.sin(((ageMs - 250) / 1000) * Math.PI * 2 * 1.6);
 }
+// Height of the pill drawAlert() would draw for these lines.
+// Pixel size from a canvas font string ("bold 26px 'Rajdhani', ...").
+function fontPx(f) {
+  const m = /(\d+(?:\.\d+)?)px/.exec(f);
+  return m ? parseFloat(m[1]) : 16;
+}
+function alertHeight(lines) {
+  return lines.map(([, f]) => Math.round(fontPx(f) * 1.3)).reduce((a, b) => a + b, 0) + 14;
+}
 // Centered alert: lines = [[text, font, fillStyle], ...] on one pill, scaled
 // around its centre by `scale`.
 function drawAlert(lines, cx, cy, scale, alpha) {
-  const sizes = lines.map(([, f]) => parseInt(f, 10) || 16);
+  const sizes = lines.map(([, f]) => fontPx(f));
   const lineHs = sizes.map((s) => Math.round(s * 1.3));
   const maxW = window.innerWidth - 24;
   const widths = lines.map(([text, f]) => { ctx.font = f; return Math.min(maxW, ctx.measureText(text).width); });
@@ -330,6 +434,54 @@ function drawAlert(lines, cx, cy, scale, alpha) {
     ctx.fillText(text, 0, y + lineHs[i] / 2, maxW);
     y += lineHs[i];
   });
+  ctx.restore();
+}
+
+// Starlink satellite, drawn 3x with a short trail and a periodic glint.
+// Used as the render method of the deploy GameObjects (`this` = satellite).
+function renderStarlink(_ctx, Camera) {
+  const { image } = this;
+  if (!image || !image.width) return;
+  const x = this.x + Camera.x;
+  const y = this.y + Camera.y;
+  const w = image.width * 3;
+  const h = image.height * 3;
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const speed = Math.hypot(this.velocity.x, this.velocity.y);
+  if (speed > 1) {
+    const len = Math.min(70, 20 + speed * 0.6);
+    const tx = x - (this.velocity.x / speed) * len;
+    const ty = y - (this.velocity.y / speed) * len;
+    const g = ctx.createLinearGradient(x, y, tx, ty);
+    g.addColorStop(0, 'rgba(190, 230, 255, 0.55)');
+    g.addColorStop(1, 'rgba(190, 230, 255, 0)');
+    ctx.strokeStyle = g;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(tx, ty);
+    ctx.stroke();
+  }
+  ctx.translate(x, y);
+  ctx.rotate(this.rotation * PI_ON_180);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(image, -w / 2, -h / 2, w, h);
+  ctx.imageSmoothingEnabled = true;
+  const phase = ((performance.now() / 1300) + this.id * 0.37) % 1;
+  if (phase < 0.18) {
+    const a = Math.sin((phase / 0.18) * Math.PI);
+    const s = 9 * a;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.9 * a})`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.3 - s, 0);
+    ctx.lineTo(w * 0.3 + s, 0);
+    ctx.moveTo(w * 0.3, -s);
+    ctx.lineTo(w * 0.3, s);
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -386,6 +538,7 @@ class Game {
     this.penaltyWaivers = isAdsRemoved() ? 3 : 0; // waivers granted to ad-free players per game
     this.checkpointTextTimer = 0; // how long to show checkpoint text (ms)
     this.checkpointText = ''; // message shown when a checkpoint is reached
+    this.checkpointSub = ''; // smaller second line under it
     this.descentAlerts = { 40: false, 30: false, 20: false }; // altitude descent warnings (km)
     this.invertPromptTimer = 0; // how long to show the invert prompt (ms)
     this.confetti = []; // world-record confetti pieces
@@ -393,8 +546,18 @@ class Game {
     this.ghost = null; // the ghost being raced (see ghost.js)
     this.ghostRequest = 0; // guards against out-of-order ghost loads
     this.splitText = ''; // "-1.20s vs NAME" shown under checkpoint text
-    this.particles = []; // array to store all particles created
-    this.stars = []; // WIP
+    this.particles = []; // legacy particle list (no longer filled)
+    this.fx = new Fx(); // exhaust smoke, explosions, dust (see effects.js)
+    this.starField = new StarField();
+    this.clouds = new Clouds(Images.clouds);
+    this.crashHold = null; // { until, reason, ... } freeze-frame after a crash
+    this.engineFiring = false;
+    this.throttles = new Map(); // ship -> eased flame throttle 0..1
+    this.starlinksDeployed = 0; // shown as "N/10 satellites deployed"
+    this.deployToken = 0; // invalidates pending Starlink timers on reset
+    this.hudBottom = 0; // bottom of the top HUD last frame (stars fade above it)
+    this.catchFlash = null; // green ring burst where a vehicle was just caught
+    this.catchCam = null; // { target, until }: camera lingers on a caught booster
     // First-run controls tutorial (null once finished). Survives restarts.
     this.tutorial = readFlag(TUTORIAL_KEY) ? null : {
       step: 1, visible: true, stepMs: 0, thrustMs: 0, turnMs: 0,
@@ -446,44 +609,17 @@ class Game {
     this.shipBottom.image = sprite('shipBottom') || Images.shipBottom;
   }
 
-  // a function to create an explosion effect with particles
-  // takes in the x and y coordinates of the explosion, how far the particles should spread, and how many particles should be created
-  explosion(x, y, spread, count) {
+  // Crash effects at the ship: flash, shockwave, fireball, debris cut from
+  // its sprite, smoke column (in air) and a camera shake spike.
+  explosion(ship) {
     vibrate([300]);
     stopAllExcept('explosion');
     playSound('explosion');
-    const game = this;
-    const fifth = count / 5; // a fifth of the particles to be created
-    const fourFifths = 4 * fifth; // four fifths of the particles created
-    // four fifths of the particles
-    for (let i = 0; i < fourFifths; i += 1) {
-      // create a particle at the x and y coordinates plus a random offset based on half the spread, with a velocity of 100 and a color of rgb(255,165,0) (orange)
-      const particle = new Particle(x + Math.random() * spread - spread / 2, y + Math.random() * spread - spread / 2, Math.random() * 360, 100, [255, 165, 0]);
-      particle.start_time = performance.now();
-      // add an update event listener to the particle (called each frame)
-      particle.addEventListener('update', function update(deltaTime) {
-        // slowly fade out the particles
-        particle.colour[3] -= deltaTime * 1;
-        // if the time elapsed between the particle being created and now is greater than 1 second (1000 milliseconds)
-        if (performance.now() - particle.start_time > 1000) {
-          // remove the particle from the array of particles
-          game.particles.splice(game.particles.indexOf(this), 1);
-        }
-      });
-      game.particles.push(particle);
-    }
-    // a fifth of the particles
-    for (let i = 0; i < fifth; i += 1) {
-      const particle = new Particle(x + Math.random() * spread * 2 - spread, y + Math.random() * spread * 2 - spread, Math.random() * 360, 100, [255, 0, 0]);
-      particle.start_time = performance.now();
-      particle.addEventListener('update', function update(deltaTime) {
-        particle.colour[3] -= deltaTime * 1;
-        if (performance.now() - particle.start_time > 1000) {
-          game.particles.splice(game.particles.indexOf(this), 1);
-        }
-      });
-      game.particles.push(particle);
-    }
+    this.throttles.set(ship, 0);
+    this.fx.explode(ship.x, ship.y, ship.image, ship.rotation, {
+      groundY: GROUND_LEVEL + 160,
+      air: airDensity(ship.y),
+    });
   }
 
   // a function to reset all variables easily (many variables are defined below but still accessible because of hoisting)
@@ -520,12 +656,20 @@ class Game {
     this.penaltyWaivers = isAdsRemoved() ? 3 : 0;
     this.checkpointTextTimer = 0;
     this.checkpointText = '';
+    this.checkpointSub = '';
     this.descentAlerts = { 40: false, 30: false, 20: false };
     this.invertPromptTimer = 0;
     this.confetti = [];
     this.recorder.reset();
     this.splitText = '';
     this.adOffer = null;
+    this.crashHold = null;
+    this.catchFlash = null;
+    this.catchCam = null;
+    this.fx.clear();
+    this.starlinksDeployed = 0;
+    this.deployToken += 1;
+    this.throttles.clear();
     hideCrashToast();
     // reset the default objective
     this.objective.name = 'space';
@@ -604,6 +748,8 @@ class Game {
     this.scene.add(this.ship);
     // Reset Starlink deployment so it runs again from this checkpoint
     this.starlinksReleased = false;
+    this.starlinksDeployed = 0;
+    this.deployToken += 1;
     this.objective.name = 'Starlink satellites';
     this.objective.text = 'Deploying Starlink satellites...';
     this.objective.type = 'interact';
@@ -618,20 +764,39 @@ class Game {
   }
 
   // Called by ship.js when the ship crashes or self-destructs (ship already
-  // removed from the scene). With a checkpoint the run resumes from it at once
-  // (+1s); progress is never held behind an ad. Without one, the run restarts
-  // with a short countdown.
+  // removed from the scene). The explosion plays out in a short freeze-frame
+  // with a one-line reason; then finishCrash() resumes from the checkpoint
+  // (+1s) or restarts. Progress is never held behind an ad.
   onCrash(ship, { selfDestruct = false } = {}) {
+    if (this.crashHold) return;
     this.objective.controlShip = null; // prevent engineFiring from re-triggering thrust sound this frame
+    setThrust(false);
     if (!selfDestruct) deathCount += 1;
-    const inLanding = this.objective.name === 'landing pad';
     track('run_crash', {
       death_count: deathCount,
       objective: String(this.objective.name).slice(0, 40),
       mission_ms: Math.round(this.missionTime),
       self_destruct: Number(selfDestruct),
     });
+    const reason = crashReason({
+      selfDestruct,
+      phase: this.objective.name,
+      target: { x: this.objective.x, y: this.objective.y },
+      ship: { x: ship.x, y: ship.y, rotation: ship.rotation },
+    });
+    this.crashHold = {
+      at: performance.now(),
+      until: performance.now() + CRASH_HOLD_MS,
+      reason,
+      selfDestruct,
+      inLanding: this.objective.name === 'landing pad',
+      hasCheckpoint: this.checkpointBoosterLanded || this.checkpointInSpace,
+    };
+  }
 
+  finishCrash() {
+    const { selfDestruct, inLanding } = this.crashHold;
+    this.crashHold = null;
     const { resumed, penalty } = this.doReset();
     if (!resumed) return;
 
@@ -832,6 +997,14 @@ class Game {
 
   Update(deltaTime) {
     const game = this;
+    this.fx.update(deltaTime);
+    // Crash freeze-frame: the world holds still (clock included) while the
+    // explosion plays, then the normal resume/restart flow runs.
+    if (this.crashHold) {
+      if (performance.now() >= this.crashHold.until) this.finishCrash();
+      this.updateCamera();
+      return;
+    }
     if (this.checkpointTextTimer > 0) {
       this.checkpointTextTimer -= deltaTime * 1000;
     }
@@ -895,9 +1068,11 @@ class Game {
         this.ship.velocity.x = this.ship.velocity.y = 100;
         this.ship.velocity.rotation = 0;
         if (!this.starlinksReleased) {
+          const token = this.deployToken;
           for (let i = 1; i <= 10; i += 1) {
             const starlink = new GameObject(0, 0, 0, sprite('starlink') || Images.starlink);
             starlink.id = i;
+            starlink.render = renderStarlink;
             starlink.addEventListener('update', function update(deltaTime2) {
               this.velocity.x += Math.cos(this.rotation * PI_ON_180) * 15 * deltaTime2;
               this.velocity.y += Math.sin(this.rotation * PI_ON_180) * 15 * deltaTime2;
@@ -919,12 +1094,15 @@ class Game {
                   game.checkpointTime = game.missionTime;
                   game.recordSplit('starlink_deployed');
                   game.checkpointText = 'Checkpoint saved!';
+                  game.checkpointSub = '';
                   game.checkpointTextTimer = 3000;
                   vibrate([50, 30, 50, 30, 150]);
                 }
               }
             });
             setTimeout(() => {
+              if (token !== game.deployToken) return; // run was reset meanwhile
+              game.starlinksDeployed = Math.max(game.starlinksDeployed, starlink.id);
               starlink.x = game.ship.x + Math.cos((game.ship.rotation) * PI_ON_180) * -5;
               starlink.y = game.ship.y + Math.sin((game.ship.rotation) * PI_ON_180) * -5;
               starlink.rotation = game.ship.rotation - 90;
@@ -950,8 +1128,16 @@ class Game {
             track('checkpoint', { stage: 'booster_landed', mission_ms: Math.round(this.missionTime) });
             this.checkpointTime = this.missionTime;
             this.recordSplit('booster_landed');
-            this.checkpointText = 'Checkpoint saved! Booster landed.';
+            this.checkpointText = 'BOOSTER CAUGHT';
+            this.checkpointSub = 'Checkpoint saved';
             this.checkpointTextTimer = 3000;
+            this.catchFlash = { x: this.objective.x, y: this.objective.y, at: performance.now() };
+            // Linger on the catch for a moment before following the Starship
+            // (it is in vacuum then, so it only drifts).
+            this.catchCam = { target: this.shipBottom, until: performance.now() + 1100 };
+            this.fx.dustPuff(this.shipBottom.x, this.shipBottom.y);
+            this.fx.dustPuff(this.shipBottom.x, GROUND_LEVEL + 160, 10);
+            this.fx.addShake(7);
             this.descentAlerts = { 40: false, 30: false, 20: false };
             this.invertPromptTimer = 0;
             vibrate([200, 100, 400]);
@@ -963,6 +1149,9 @@ class Game {
             this.objective.text = '';
             this.objective.controlShip = null;
             this.objective.type = 'animation';
+            this.catchFlash = { x: this.objective.x, y: this.objective.y, at: performance.now() };
+            this.fx.dustPuff(this.ship.x, this.ship.y);
+            this.fx.addShake(7);
           }
         }
       }
@@ -978,20 +1167,8 @@ class Game {
       }
       setThrust(engineFiring);
       this.updateTutorial(deltaTime, engineFiring);
-      if (engineFiring && this.particles.length < 100) {
-        const nozzleOffset = this.ship.image.width / 2;
-        for (let i = 0; i < 4; i += 1) {
-          const angleInRadians = (this.ship.rotation + 180) * PI_ON_180;
-          const particle = new Particle(this.ship.x + Math.cos(angleInRadians) * (nozzleOffset + Math.random() * 40 - 20), this.ship.y + Math.sin(angleInRadians) * (nozzleOffset + Math.ceil(Math.random() * 20)), this.ship.rotation + 180 + Math.random() * 30 - 15, 800, [140, 20, 252]);
-          particle.created_at = performance.now();
-          particle.addEventListener('update', function update() {
-            if (performance.now() - particle.created_at >= 100) {
-              game.particles.splice(game.particles.indexOf(this), 1);
-            }
-          });
-          this.particles.push(particle);
-        }
-      }
+      this.engineFiring = engineFiring;
+      this.updateExhaust(deltaTime, engineFiring);
       // update mission timer
       if (this.launched && !this.won) {
         this.missionTime = performance.now() - this.missionStartTime;
@@ -1068,32 +1245,18 @@ class Game {
     for (let i = 0; i < this.particles.length; i += 1) {
       this.particles[i].update(deltaTime);
     }
-    // stars
-    if (this.ship.y < -15000) {
-      const starCount = (window.innerWidth * window.innerHeight) / 5000;
-      while (game.stars.length < starCount) {
-        const starY = game.ship.y + Math.random() * window.innerHeight - window.innerHeight / 2;
-        const star = new Particle(game.ship.x + Math.random() * window.innerWidth - window.innerWidth / 2, starY, Math.random() * 360, 0, [255, 255, 255, starY > -18000 ? 1 - (18000 + starY) / 3000 : 1]);
-        star.addEventListener('update', function update() {
-          if (Math.abs(game.ship.x - this.x) > window.innerWidth || Math.abs(game.ship.y - this.y) > window.innerHeight) {
-            game.stars.splice(game.stars.indexOf(this), 1);
-          }
-        });
-        this.stars.push(star);
-      }
-    } else {
-      this.stars.splice(0, this.stars.length);
-    }
-    for (let i = 0; i < this.stars.length; i += 1) {
-      this.stars[i].update(deltaTime);
-    }
     if (this.confetti.length > 0) updateConfetti(this.confetti, deltaTime);
+    this.updateCamera();
+  }
+
+  updateCamera() {
     // smooth camera follow
-    this.Camera.x += ((window.innerWidth / 2 - this.ship.x) - this.Camera.x) * this.Camera.smoothing;
-    this.Camera.y += ((window.innerHeight / 2 - this.ship.y) - this.Camera.y) * this.Camera.smoothing;
-    
+    if (this.catchCam && (performance.now() > this.catchCam.until || this.crashHold)) this.catchCam = null;
+    const focus = this.catchCam ? this.catchCam.target : this.ship;
+    this.Camera.x += ((window.innerWidth / 2 - focus.x) - this.Camera.x) * this.Camera.smoothing;
+    this.Camera.y += ((window.innerHeight / 2 - focus.y) - this.Camera.y) * this.Camera.smoothing;
     // camera shake (based on the ships velocity)
-    if (this.started) {
+    if (this.started && !this.crashHold) {
       const averageVelocity = Math.floor(Math.abs(this.ship.velocity.x + this.ship.velocity.y) / 2);
       const SHAKE_CONSTANT = 0.037;
       this.Camera.x += Math.random() * averageVelocity * SHAKE_CONSTANT - (averageVelocity * SHAKE_CONSTANT) / 2;
@@ -1103,6 +1266,44 @@ class Game {
         this.Camera.y += Math.random() * 100 * SHAKE_CONSTANT - (100 * SHAKE_CONSTANT) / 2;
       }
     }
+    // effect shake (crash, catch)
+    const shake = this.fx.shakeOffset();
+    this.Camera.x += shake.x;
+    this.Camera.y += shake.y;
+  }
+
+  // Ease each vehicle's flame toward its throttle; emit exhaust smoke in the
+  // lower atmosphere and a ground billow near the pad (both capped in Fx).
+  updateExhaust(deltaTime, engineFiring) {
+    let target = 1;
+    const ja = this.input.joystickAngle;
+    if (!(this.input.KeyW || this.input.ArrowUp || this.input.Space) && ja !== null && ja !== undefined
+      && Number.isFinite(Input.x)) {
+      // stick: more displacement, longer flame
+      const d = Math.hypot(Input.x - joystickCenter.x, Input.y - joystickCenter.y) / joystickRadius;
+      target = 0.55 + 0.45 * Math.min(1, d);
+    } else if (this.input.ArrowUp && Number.isFinite(this.input.thrustAmplification) && Input.MouseDown) {
+      target = Math.min(1, 0.6 + this.input.thrustAmplification * 0.5);
+    }
+    [this.shipFull, this.shipTop, this.shipBottom].forEach((sh) => {
+      const want = engineFiring && sh === this.objective.controlShip ? target : 0;
+      const cur = this.throttles.get(sh) || 0;
+      const throttle = cur + (want - cur) * Math.min(1, deltaTime * (want > cur ? 10 : 14));
+      this.throttles.set(sh, throttle);
+      if (throttle < 0.3 || !this.launched) return;
+      const air = airDensity(sh.y);
+      const back = (sh.rotation + 180) * PI_ON_180;
+      const len = sh.image.height * (2.9 - 1.5 * (1 - air)) * throttle;
+      const nx = sh.x + Math.cos(back) * (sh.image.width * 0.48 + len);
+      const ny = sh.y + Math.sin(back) * (sh.image.width * 0.48 + len);
+      if (air > 0.25 && Math.random() < deltaTime * 40 * air * throttle) {
+        this.fx.exhaustSmoke(nx, ny, back, air);
+      }
+      const groundY = GROUND_LEVEL + 160;
+      if (ny > groundY - 400 && Math.random() < deltaTime * 30 * throttle) {
+        this.fx.groundBillow(nx, groundY, Math.min(1, (ny - (groundY - 400)) / 300));
+      }
+    });
   }
 
   formatTime(ms) {
@@ -1112,27 +1313,74 @@ class Game {
     return `${m}:${s}`;
   }
 
-  // A pulsing ring on the landing target while the player is landing. Turns
-  // green when position and angle are inside the capture window.
+  // Landing target: a pulsing ring plus four corner brackets. Blue while
+  // outside the capture window, amber when the position is good but the
+  // tilt isn't (with the tilt shown), green when a catch would happen now.
   renderLandingRing() {
-    if (this.objective.name !== 'landing pad' || !this.objective.controlShip) return;
+    const cf = this.catchFlash;
+    if (cf) {
+      const k = (performance.now() - cf.at) / 800;
+      if (k >= 1) this.catchFlash = null;
+      else {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.shadowBlur = 20;
+        ctx.shadowColor = 'rgba(80,255,140,1)';
+        ctx.strokeStyle = `rgba(80,255,140,${1 - k})`;
+        ctx.lineWidth = 6 * (1 - k) + 1;
+        ctx.beginPath();
+        ctx.arc(cf.x + this.Camera.x, cf.y + this.Camera.y, 90 * (1 + 0.7 * k), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    if (this.objective.name !== 'landing pad' || !this.objective.controlShip || this.crashHold) return;
     const x = this.objective.x + this.Camera.x;
     const y = this.objective.y + this.Camera.y;
     const r = 90;
-    if (x < -r || x > window.innerWidth + r || y < -r || y > window.innerHeight + r) return;
-    const inside = Math.abs(this.ship.x - this.objective.x) < 200
-      && Math.abs(this.ship.y - this.objective.y) < 200
-      && this.ship.rotation > 220 && this.ship.rotation < 320;
-    const pulse = 0.6 + 0.4 * Math.sin(performance.now() / 250);
+    if (x < -r * 2 || x > window.innerWidth + r * 2 || y < -r * 2 || y > window.innerHeight + r * 2) return;
+    const posOk = Math.abs(this.ship.x - this.objective.x) < CAPTURE_HALF_PX
+      && Math.abs(this.ship.y - this.objective.y) < CAPTURE_HALF_PX;
+    const tilt = Math.round(tiltOff(this.ship.rotation));
+    const inside = posOk && this.ship.rotation > 220 && this.ship.rotation < 320;
+    let rgb = '120,210,255';
+    if (inside) rgb = '80,255,140';
+    else if (posOk) rgb = '255,200,80';
+    const now = performance.now();
+    const pulse = 0.6 + 0.4 * Math.sin(now / (inside ? 120 : 250));
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.lineWidth = 5;
     ctx.shadowBlur = 18;
-    ctx.shadowColor = inside ? 'rgba(80,255,140,1)' : 'rgba(80,200,255,1)';
-    ctx.strokeStyle = inside ? `rgba(80,255,140,${0.6 + 0.4 * pulse})` : `rgba(120,210,255,${0.45 + 0.4 * pulse})`;
+    ctx.shadowColor = `rgba(${rgb},1)`;
+    ctx.strokeStyle = `rgba(${rgb},${0.5 + 0.45 * pulse})`;
+    ctx.lineWidth = 5;
     ctx.beginPath();
     ctx.arc(x, y, r * (0.95 + 0.05 * pulse), 0, Math.PI * 2);
     ctx.stroke();
+    // corner brackets: close in and turn slowly while locked
+    const b = r * (inside ? 1.18 : 1.4 + 0.06 * Math.sin(now / 300));
+    const arm = r * 0.32;
+    ctx.translate(x, y);
+    ctx.rotate(inside ? (now / 2000) % (Math.PI * 2) : 0);
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 4; i += 1) {
+      ctx.beginPath();
+      ctx.moveTo(-b, -b + arm);
+      ctx.lineTo(-b, -b);
+      ctx.lineTo(-b + arm, -b);
+      ctx.stroke();
+      ctx.rotate(Math.PI / 2);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.shadowBlur = 0;
+    if (posOk) {
+      hudShadow();
+      ctx.font = font(hudPx(16), 'bold');
+      ctx.textAlign = 'center';
+      ctx.fillStyle = `rgb(${rgb})`;
+      ctx.fillText(inside ? 'IN WINDOW' : `Tilt ${tilt}° – straighten up`, x, y + r * 1.4 + hudPx(16) + 8);
+    }
     ctx.restore();
   }
 
@@ -1140,20 +1388,22 @@ class Game {
     return Math.max(this.ship.image.width, this.ship.image.height) / 2 + 24;
   }
 
-  // Curved arrow around the ship showing which way to flip upright.
-  renderFlipArrow(clockwise, alpha) {
-    const cx = this.ship.x + this.Camera.x;
-    const cy = this.ship.y + this.Camera.y;
-    const r = this.flipArrowRadius();
+  // Curved arrow around (cx, cy) from the nose direction to straight up,
+  // showing which way to turn. Returns the arc's top y (for layout).
+  renderFlipArrow(cx, cy, r, alpha) {
+    const toUpright = ((270 - this.ship.rotation + 540) % 360) - 180;
+    const start = this.ship.rotation * PI_ON_180;
+    const end = -Math.PI / 2;
+    const clockwise = toUpright > 0;
     const dir = clockwise ? 1 : -1;
-    const start = -Math.PI / 2 - dir * 0.9; // centred over the top of the ship
-    const end = -Math.PI / 2 + dir * 0.9;
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.strokeStyle = `rgba(255, 200, 80, ${alpha})`;
     ctx.fillStyle = `rgba(255, 200, 80, ${alpha})`;
     ctx.lineWidth = 6;
     ctx.lineCap = 'round';
+    ctx.shadowColor = 'rgba(0,0,0,0.6)';
+    ctx.shadowBlur = 4;
     ctx.beginPath();
     ctx.arc(cx, cy, r, start, end, !clockwise);
     ctx.stroke();
@@ -1258,13 +1508,13 @@ class Game {
   Render() {
     // reset the canvas transform matrix (undo any transformations/rotations)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    // Background {
-    // scale = the distance between the ship and space scaled to be from 0 to 1
-    let scale = 1 - Math.abs((Math.max(this.ship.y, -20000) + 20000) / 20000);
-    // set the fillStyle to gradually turn black as the scale increases to 1
-    ctx.fillStyle = `rgb(${116 - 116 * scale},${162 - 162 * scale}, ${255 - 255 * scale})`;
-    // fill the screen (also clearing the previous screen)
-    ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+    const now = performance.now();
+    const view = this.catchCam ? this.catchCam.target : this.ship; // what the camera is on
+    // Background: gradient sky, sun, far clouds {
+    renderSky(ctx, window.innerWidth, window.innerHeight, view.y);
+    let scale;
+    renderSun(ctx, Images.sun, window.innerWidth, window.innerHeight, view.y);
+    this.clouds.render(ctx, this.Camera, window.innerWidth, window.innerHeight, view.y, false);
     // }
     // Ground {
     // if the camera can see the ground
@@ -1286,20 +1536,17 @@ class Game {
       ctx.fillRect(0, this.Camera.y + GROUND_LEVEL + 168, window.innerWidth, window.innerHeight - this.Camera.y + GROUND_LEVEL + 150);
     }
     // }
-    // Stars {
-    // for each star
-    for (let i = 0; i < this.stars.length; i += 1) {
-      // render it (passing in the canvas context and the Camera)
-      this.stars[i].render(ctx, this.Camera);
-    }
+    // Stars: soft, twinkling, faded out under the top HUD {
+    const starAlpha = Math.max(0, Math.min(1, (-view.y - 15000) / 3000));
+    this.starField.render(ctx, this.Camera, window.innerWidth, window.innerHeight, starAlpha, this.hudBottom, now);
     // }
     // Earth {
     // if the ship is less than 25km from space
-    if (this.ship.y < -15000) {
-      scale = 2 - Math.min(-(this.ship.y + 15000) / 7500, 2);
+    if (view.y < -15000) {
+      scale = 2 - Math.min(-(view.y + 15000) / 7500, 2);
       // Earth1.png is 602px vs the original 1000px — scale up to match visual size
       const earthDrawScale = scale * (1000 / 602);
-      const yOffset = Math.max((this.ship.y + 15000) / 100, -200);
+      const yOffset = Math.max((view.y + 15000) / 100, -200);
       const earthW = window.innerWidth * earthDrawScale;
       const earthX = window.innerWidth / 2 - earthW / 2;
       const earthY = window.innerHeight + yOffset;
@@ -1330,13 +1577,14 @@ class Game {
     // Scene {
     this.scene.render(ctx, this.Camera);
     // }
-    // Particles {
-    const game = this;
-    for (let i = 0; i < game.particles.length; i += 1) {
-      if (game.Camera.x + game.particles[i].x >= 0 && game.Camera.x + game.particles[i].x <= window.innerWidth && game.Camera.y + this.particles[i].y >= 0 && game.Camera.y + game.particles[i].y <= window.innerHeight) {
-        game.particles[i].render(ctx, game.Camera);
-      }
-    }
+    // Exhaust flames (additive, on top of the hulls), then smoke/debris/fire {
+    [this.shipFull, this.shipTop, this.shipBottom].forEach((sh) => {
+      const throttle = this.throttles.get(sh) || 0;
+      if (throttle > 0.03) drawExhaust(ctx, this.Camera, sh, throttle, airDensity(sh.y), now);
+    });
+    this.fx.render(ctx, this.Camera, window.innerWidth, window.innerHeight);
+    // near clouds pass in front of the vehicle (speed cue)
+    this.clouds.render(ctx, this.Camera, window.innerWidth, window.innerHeight, this.ship.y, true);
     // }
     // UI {
     // Sizes come from the shorter screen side (see hudPx) so a portrait phone
@@ -1361,7 +1609,7 @@ class Game {
     let bigText = '';
     if (this.started) {
       if (!this.launched) bigText = `Launch in T${((performance.now() - this.launchTime) / 1000).toFixed(2)}`;
-      else if (this.won) bigText = 'Mission Success!';
+      else if (this.won) bigText = `Mission Success! ${this.formatTime(this.missionTime + this.penaltyMs)}`;
     } else {
       bigText = inputMode === 'touch' ? 'Push the stick up to launch' : 'Press Space or ↑ to launch';
     }
@@ -1459,43 +1707,83 @@ class Game {
 
     // Centered alerts (checkpoint, invert): big, on a pill, with a pulse.
     // They sit between the top HUD and the ship, which is at screen centre.
-    const alertY = Math.max(H * 0.3, hudBottom + alertPx * 1.9);
-    if (this.checkpointTextTimer > 0) {
+    this.hudBottom = hudBottom;
+    let alertY = Math.max(H * 0.3, hudBottom + alertPx * 1.9);
+    if (this.crashHold) {
+      // Freeze-frame reason, fading in after the flash.
+      const a = Math.min(1, (now - this.crashHold.at - 120) / 200);
+      if (a > 0) {
+        drawAlert([
+          [this.crashHold.reason, font(alertPx, 'bold'), `rgba(255, 120, 100, ${a})`],
+          [this.crashHold.hasCheckpoint ? 'Back to checkpoint…' : 'Restarting…', font(bodyPx, 'bold'), `rgba(255, 255, 255, ${0.8 * a})`],
+        ], W / 2, alertY, 1, a);
+      }
+    }
+    if (this.checkpointTextTimer > 0 && !this.crashHold) {
       const a = Math.min(this.checkpointTextTimer / 500, 1);
       const age = 3000 - this.checkpointTextTimer;
-      const lines = [[this.checkpointText || 'Checkpoint saved!', font(alertPx, 'bold'), `rgba(0, 255, 136, ${a})`]];
+      const banner = this.checkpointText === 'BOOSTER CAUGHT';
+      const lines = [[this.checkpointText || 'Checkpoint saved!',
+        font(banner ? hudPx(34, 28) : alertPx, 'bold'),
+        banner ? `rgba(255, 215, 90, ${a})` : `rgba(0, 255, 136, ${a})`]];
+      if (this.checkpointSub) lines.push([this.checkpointSub, font(bodyPx + 2, 'bold'), `rgba(0, 255, 136, ${a})`]);
       if (this.splitText) {
         lines.push([this.splitText, font(bodyPx + 2, 'bold'),
           this.splitAhead ? `rgba(120, 255, 160, ${a})` : `rgba(255, 150, 130, ${a})`]);
       }
       drawAlert(lines, W / 2, alertY, alertPulse(age), a);
     }
-    if (this.invertPromptTimer > 0) {
+    // Starlink deploy counter
+    if (this.objective.name === 'Starlink satellites' && this.starlinksDeployed > 0 && !this.crashHold) {
+      const deployed = [[`${this.starlinksDeployed}/10 satellites deployed`, font(alertPx, 'bold'), '#bfe6ff']];
+      drawAlert(deployed, W / 2, alertY, 1, 1);
+    }
+    if (this.invertPromptTimer > 0 && !this.crashHold) {
       const alpha = Math.min(this.invertPromptTimer / 500, 1);
       const age = 6000 - this.invertPromptTimer;
       // Which way to turn to get upright (rotation grows clockwise on screen).
       const toUpright = ((270 - this.ship.rotation + 540) % 360) - 180;
       let hint = 'Upright – hold it there';
-      if (Math.abs(toUpright) > 12) {
-        if (inputMode === 'touch') hint = 'Point the stick up';
-        else hint = toUpright > 0 ? 'Turn right (D / →)' : 'Turn left (A / ←)';
-        ctx.save();
-        ctx.shadowColor = 'transparent';
-        this.renderFlipArrow(toUpright > 0, alpha);
-        ctx.restore();
-      }
-      drawAlert([
+      const lines = [
         ['INVERT FOR LANDING', font(alertPx, 'bold'), `rgba(255, 90, 90, ${alpha})`],
         [hint, font(bodyPx + 2, 'bold'), `rgba(255, 205, 90, ${alpha})`],
-      ], W / 2, alertY, alertPulse(age), alpha);
+      ];
+      if (Math.abs(toUpright) > 12) {
+        const touch = inputMode === 'touch' && joystickWanted(this);
+        if (touch) hint = 'Point the stick up';
+        else hint = toUpright > 0 ? 'Turn right (D / →)' : 'Turn left (A / ←)';
+        lines[1][0] = hint;
+        if (touch) {
+          // Arrow around the stick: from where the nose points to straight up.
+          this.renderFlipArrow(joystickCenter.x, joystickCenter.y, stickDrawRadius(this) + 14, alpha);
+        } else {
+          // Arrow around the ship; keep the alert pill clear of it.
+          const cx = this.ship.x + this.Camera.x;
+          const cy = this.ship.y + this.Camera.y;
+          const r = this.flipArrowRadius();
+          this.renderFlipArrow(cx, cy, r, alpha);
+          const h = alertHeight(lines);
+          const arcTop = cy - r - 20;
+          if (alertY + h / 2 > arcTop) {
+            const above = arcTop - h / 2;
+            const below = cy + r + 20 + h / 2;
+            if (above - h / 2 >= hudBottom) alertY = above;
+            else if (below + h / 2 <= H - 8) alertY = below;
+          }
+        }
+      }
+      drawAlert(lines, W / 2, alertY, alertPulse(age), alpha);
     }
     ctx.restore();
     // }
     // First-run tutorial
     this.renderTutorial();
     // Render the joystick
-    renderJoystick();
+    renderJoystick(this, this.engineFiring && !!this.objective.controlShip);
     this.renderJoystickHint();
+    // Crash flash (screen-space, on top)
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.fx.renderFlash(ctx, window.innerWidth, window.innerHeight);
     // World-record confetti (screen-space, on top of everything)
     if (this.confetti.length > 0) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1559,7 +1847,7 @@ async function shareGame() {
   const bestMs = parseFloat(localStorage.getItem('bestTime'));
   const rank = window._shareRank || null;
 
-  let text = `🚀 I'm ${name} and I landed the SpaceX Starship`;
+  let text = `🚀 I'm ${name} and I landed the Starship in ${GAME_NAME}`;
   if (bestMs) text += ` in ${formatTime(bestMs)}`;
   if (rank) text += ` — ranked #${rank} on the global leaderboard`;
   text += `! I bet you can't beat me!`;
@@ -1567,7 +1855,7 @@ async function shareGame() {
   try {
     // Native Android/iOS share sheet via Capacitor
     await Share.share({
-      title: 'Starship Lander',
+      title: GAME_NAME,
       text,
       url: GAME_URL,
       dialogTitle: 'Share with friends',
@@ -1575,7 +1863,7 @@ async function shareGame() {
   } catch {
     // Fallback: Web Share API (some browsers)
     if (navigator.share) {
-      navigator.share({ title: 'Starship Lander', text, url: GAME_URL }).catch(() => {});
+      navigator.share({ title: GAME_NAME, text, url: GAME_URL }).catch(() => {});
     } else {
       // Last resort: copy to clipboard + toast
       navigator.clipboard?.writeText(`${text}\n${GAME_URL}`).catch(() => {});
@@ -1833,6 +2121,8 @@ window.addEventListener('load', () => {
   document.body.append(canvas);
 
   const game = new Game();
+  // dev-only test hook (screenshots); stripped from production builds
+  if (import.meta.env?.DEV) { window.__game = game; window.__input = Input; } // eslint-disable-line no-underscore-dangle
   // Re-skin when the player equips something, or when ownership changes (a
   // refund reverts to the default skin).
   onCosmeticsChange(() => game.applyCosmetics());

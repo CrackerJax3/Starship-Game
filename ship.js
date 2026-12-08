@@ -60,7 +60,7 @@ export default class Ship extends GameObject {
       if (this.game.input.Escape) {
         // force the player to release Escape to prevent self destruct on hold
         this.game.input.Escape = false;
-        this.game.explosion(this.x, this.y, 50, 500);
+        this.game.explosion(this);
         this.removeEventListener('update');
         this.game.scene.remove(this);
         // self-destruct: resumes like a crash but doesn't count as a death
@@ -68,7 +68,7 @@ export default class Ship extends GameObject {
       }
       // if the ship hits the ground
       if (this.y > this.game.groundLevel + 50) {
-        this.game.explosion(this.x, this.y, 50, 500);
+        this.game.explosion(this);
         this.removeEventListener('update');
         this.game.scene.remove(this);
         this.game.onCrash(this);
