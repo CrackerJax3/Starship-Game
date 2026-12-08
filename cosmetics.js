@@ -2,6 +2,8 @@ import { isOwned } from './inapppurchase.js';
 import { COSMETICS_BUNDLE } from './products.js';
 import { track } from './analytics.js';
 import { bestMedal, atLeast, MEDAL_INFO } from './medals.js';
+import { dayKey } from './daily.js';
+import { liveryOfTheDay, trialActive } from './adpolicy.js';
 
 // Cosmetics change only how things look, never how they fly, so leaderboard
 // times stay comparable.
@@ -53,10 +55,38 @@ function defaultFor(slot) {
   return VARIANTS.find((v) => v.slot === slot && !v.product && !v.medal);
 }
 
+// ── Rewarded "livery of the day" (Bundle 6) ─────────────────────────────────
+// Watching a rewarded video on the win screen unlocks today's store livery
+// until midnight UTC. Stored as { id, day }; it simply expires the next day.
+const TRIAL_KEY = 'liveryTrial';
+let _trial = null;
+try { _trial = JSON.parse(localStorage.getItem(TRIAL_KEY) || 'null'); } catch { _trial = null; }
+
+function owns(v) {
+  return isOwned(v.product) || isOwned(COSMETICS_BUNDLE);
+}
+
+export function todaysLivery() {
+  return liveryOfTheDay(VARIANTS, dayKey());
+}
+
+// True while a store livery is unlocked only by today's rewarded video.
+export function isTrial(v) {
+  return Boolean(v?.product) && !owns(v) && trialActive(_trial, v.id, dayKey());
+}
+
+export function grantTrial(id) {
+  const v = variant(id);
+  if (!v?.product) return false;
+  _trial = { id: v.id, day: dayKey() };
+  try { localStorage.setItem(TRIAL_KEY, JSON.stringify(_trial)); } catch { /* ignore */ }
+  return true;
+}
+
 export function isUnlocked(v) {
   if (!v) return false;
   if (v.medal) return atLeast(bestMedal(), v.medal);
-  return !v.product || isOwned(v.product) || isOwned(COSMETICS_BUNDLE);
+  return !v.product || owns(v) || trialActive(_trial, v.id, dayKey());
 }
 
 // "Silver medal" etc., for locked medal liveries.

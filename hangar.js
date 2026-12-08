@@ -1,5 +1,5 @@
 import {
-  SLOTS, variantsFor, equipped, equip, isUnlocked, sprite, onCosmeticsChange, medalRequirement,
+  SLOTS, variantsFor, equipped, equip, isUnlocked, isTrial, sprite, onCosmeticsChange, medalRequirement,
 } from './cosmetics.js';
 import { MEDAL_INFO } from './medals.js';
 import {
@@ -82,6 +82,7 @@ function renderGrid() {
     const status = document.createElement('span');
     status.className = 'hangar-card-status';
     if (v.id === current.id) status.textContent = 'Equipped';
+    else if (isTrial(v)) status.textContent = 'Today only';
     else if (isUnlocked(v)) status.textContent = v.medal ? 'Earned' : 'Owned';
     else if (v.medal) status.textContent = `${MEDAL_INFO[v.medal].icon} ${medalRequirement(v)}`;
     else status.textContent = priceLabel(v.product);

@@ -7,6 +7,7 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { isAdsRemoved } from './inapppurchase.js';
 import { track, setAnalyticsEnabled } from './analytics.js';
+import { interstitialAllowed, rewardedGapOk } from './adpolicy.js';
 
 // ─── Real AdMob IDs ───────────────────────────────────────────────────────────
 const ADMOB_APP_ID       = 'ca-app-pub-8274273901549014~1769131441'; // eslint-disable-line no-unused-vars
@@ -22,19 +23,20 @@ const TEST_REWARDED_ID     = 'ca-app-pub-3940256099942544/5224354917';
 const USE_TEST_ADS = false;
 
 // ─── Ad frequency policy ─────────────────────────────────────────────────────
-// Interstitials: never on a player's first win, then every 2nd win, and never
-// within 3 minutes of another full-screen ad.
-const INTERSTITIAL_EVERY_N_WINS = 2;
-const INTERSTITIAL_MIN_GAP_MS = 3 * 60 * 1000;
-// Rewarded "continue" offer: every 3rd crash, only if a video is already
+// The caps themselves live in adpolicy.js (pure, unit tested):
+// interstitials never on a player's first win, then every 2nd win, never
+// within 3 minutes of another full-screen ad, and at most one per session
+// until the player has 3 wins in that session.
+// Rewarded "remove +1s" offer: every 3rd crash, only if a video is already
 // loaded, and not right after another ad.
 const REWARDED_EVERY_N_DEATHS = 3;
-const REWARDED_MIN_GAP_MS = 60 * 1000;
 
 const WIN_COUNT_KEY = 'winCount';
 let winCount = 0;
 try { winCount = parseInt(localStorage.getItem(WIN_COUNT_KEY), 10) || 0; } catch { /* ignore */ }
 let lastFullScreenAt = 0; // timestamp of the last ad that closed
+let sessionWins = 0; // wins since the app started
+let sessionInterstitials = 0; // interstitials shown since the app started
 
 // ─── Preload state ───────────────────────────────────────────────────────────
 let initialised = false;
@@ -115,7 +117,10 @@ function onRewardedLoadFailed(e) {
 function finishInterstitial(shown) {
   const resolve = pendingInterstitial;
   pendingInterstitial = null;
-  if (shown) lastFullScreenAt = Date.now();
+  if (shown) {
+    lastFullScreenAt = Date.now();
+    sessionInterstitials += 1;
+  }
   resolve?.(shown);
   setTimeout(loadInterstitial, 1000); // get the next one ready
 }
@@ -195,15 +200,40 @@ export async function initAdMob() {
 // Call once per completed run.
 export function recordWin() {
   winCount += 1;
+  sessionWins += 1;
   try { localStorage.setItem(WIN_COUNT_KEY, String(winCount)); } catch { /* ignore */ }
 }
 
+// True only when an interstitial would actually play right now: native app,
+// not ad-free, an ad preloaded, and every cap satisfied. The pre-ad screen
+// (main.js) is shown only when this is true.
 export function shouldShowInterstitial() {
   return adsAllowed()
     && interReady
-    && winCount >= INTERSTITIAL_EVERY_N_WINS
-    && winCount % INTERSTITIAL_EVERY_N_WINS === 0
-    && Date.now() - lastFullScreenAt >= INTERSTITIAL_MIN_GAP_MS;
+    && interstitialAllowed({
+      winCount,
+      sessionWins,
+      sessionInterstitials,
+      msSinceLastAd: Date.now() - lastFullScreenAt,
+    });
+}
+
+// Ads can run in this app session at all (native, initialised, not ad-free).
+export function adsActive() {
+  return adsAllowed();
+}
+
+export function interstitialsThisSession() {
+  return sessionInterstitials;
+}
+
+// A rewarded video is loaded and the rewarded gap is respected.
+export function rewardedAvailable() {
+  return adsAllowed() && rewardReady && rewardedGapOk(Date.now() - lastFullScreenAt);
+}
+
+export function msSinceLastAd() {
+  return Date.now() - lastFullScreenAt;
 }
 
 // True only if a video is loaded and it's a good moment to offer it.
@@ -212,7 +242,7 @@ export function shouldOfferRewarded(deathCount) {
     && rewardReady
     && deathCount > 0
     && deathCount % REWARDED_EVERY_N_DEATHS === 0
-    && Date.now() - lastFullScreenAt >= REWARDED_MIN_GAP_MS;
+    && rewardedGapOk(Date.now() - lastFullScreenAt);
 }
 
 // ─── Rewarded ad ─────────────────────────────────────────────────────────────

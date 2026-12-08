@@ -112,9 +112,19 @@ function reconcile(final = false) {
 
 // Localised price string from the store (e.g. "$0.99", "0,99 €"), or null if
 // not loaded yet. Never hard-code prices in the UI: they vary by country.
+let _devPrices = null; // dev-only screenshot stub, see __setDevPrice
 export function getPrice(id) {
+  if (import.meta.env?.DEV && _devPrices?.[id]) return _devPrices[id];
   const product = _loaded.get(id) || storeProduct(id);
   return product?.pricing?.price || product?.offers?.[0]?.pricingPhases?.[0]?.price || null;
+}
+
+// Dev-only: stub a localized price (e.g. 'MX$39.00') for screenshots. The
+// whole body is dead code in production builds.
+export function __setDevPrice(id, price) { // eslint-disable-line no-underscore-dangle
+  if (!import.meta.env?.DEV) return;
+  _devPrices = { ..._devPrices, [id]: price };
+  _listeners.forEach((cb) => { try { cb(); } catch { /* ignore */ } });
 }
 
 export function purchasesSupported() {

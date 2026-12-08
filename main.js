@@ -17,7 +17,9 @@ import {
 } from './ghost.js';
 import {
   initAdMob, showInterstitialAd, showRewardedAd, recordWin, shouldShowInterstitial, shouldOfferRewarded,
+  adsActive, interstitialsThisSession, rewardedAvailable, msSinceLastAd,
 } from './admob.js';
+import { removeAdsLabel, shouldOfferLivery } from './adpolicy.js';
 import { track, setAnalyticsDefaults } from './analytics.js';
 import { Share } from '@capacitor/share';
 import { App } from '@capacitor/app';
@@ -31,10 +33,11 @@ import {
 import { crashReason, tiltOff, CAPTURE_HALF_PX } from './crash.js';
 import {
   initPurchases, purchaseRemoveAds, isAdsRemoved, getPrice, ownedProducts, onOwnershipChange,
+  purchasesSupported, __setDevPrice,
 } from './inapppurchase.js';
 import { REMOVE_ADS } from './products.js';
 import {
-  initCosmetics, sprite, onCosmeticsChange, VARIANTS, isUnlocked,
+  initCosmetics, sprite, onCosmeticsChange, VARIANTS, isUnlocked, SLOTS, todaysLivery, grantTrial, equip,
 } from './cosmetics.js';
 import { initHangar, openHangar } from './hangar.js';
 import {
@@ -75,7 +78,8 @@ function overlayVisible() {
   return document.getElementById('overlay-name').style.display !== 'none'
     || document.getElementById('overlay-scoreboard').style.display !== 'none'
     || document.getElementById('overlay-pause').style.display !== 'none'
-    || document.getElementById('overlay-hangar').style.display !== 'none';
+    || document.getElementById('overlay-hangar').style.display !== 'none'
+    || document.getElementById('overlay-preads').style.display !== 'none';
 }
 
 function vibrate(pattern) {
@@ -2076,6 +2080,190 @@ let winResult = null; // the result handed to showWinScreen (see Game.handleWin)
 
 function $(id) { return document.getElementById(id); }
 
+// --- Bundle 6: in-context monetization ---------------------------------------
+let devForceOffers = false; // dev-only (see window.__monet); never set in production
+
+// "Remove ads · <price>" link: only in the app, only for players who still see
+// ads, and only after an interstitial has played this session.
+function updateWinNoAds() {
+  const link = $('win-noads-btn');
+  if (!link) return;
+  const force = import.meta.env?.DEV && devForceOffers;
+  const show = force || (adsActive() && purchasesSupported() && interstitialsThisSession() > 0);
+  if (!show || isAdsRemoved()) { link.style.display = 'none'; return; }
+  if (!link.disabled) link.textContent = removeAdsLabel(getPrice(REMOVE_ADS), ' · ');
+  if (link.style.display === 'none') track('remove_ads_offer_shown', { placement: 'win', price_known: Number(Boolean(getPrice(REMOVE_ADS))) });
+  link.style.display = 'block';
+}
+
+// Rewarded "livery of the day" and an in-context remove-ads link on the win
+// screen. Both are optional and never shown during flight.
+function renderWinOffers() {
+  const force = import.meta.env?.DEV && devForceOffers;
+  const btn = $('win-reward-btn');
+  const liv = todaysLivery();
+  const offer = force || shouldOfferLivery({
+    livery: liv,
+    unlocked: isUnlocked(liv),
+    rewardReady: rewardedAvailable(),
+    msSinceLastAd: msSinceLastAd(),
+    adsRemoved: isAdsRemoved(),
+  });
+  if (offer && liv) {
+    const slot = SLOTS.find((x) => x.id === liv.slot)?.name || '';
+    btn.textContent = `🎬 Optional: watch an ad to fly the ${liv.name} ${slot} today`;
+    btn.dataset.livery = liv.id;
+    btn.disabled = false;
+    btn.style.display = '';
+    if (!force) track('ad_rewarded_offered', { placement: 'win_livery', item: liv.id });
+  } else {
+    btn.style.display = 'none';
+  }
+  updateWinNoAds();
+}
+
+async function buyRemoveAdsFromWin() {
+  const link = $('win-noads-btn');
+  if (link.disabled || isAdsRemoved()) return;
+  track('remove_ads_offer_click', { placement: 'win' });
+  link.disabled = true;
+  link.textContent = 'Opening store…';
+  const message = await purchaseRemoveAds().catch(() => 'Something went wrong with the purchase. Please try again.');
+  link.disabled = false;
+  if (message) showToast(message, 4000);
+  if (isAdsRemoved()) showToast('Ads removed. Thank you!', 3000);
+  updateWinNoAds();
+}
+
+async function watchAdForLivery() {
+  const btn = $('win-reward-btn');
+  const id = btn.dataset.livery;
+  if (btn.disabled || !id) return;
+  btn.disabled = true;
+  btn.textContent = 'Loading ad…';
+  track('ad_rewarded_accepted', { placement: 'win_livery', item: id });
+  let earned = false;
+  try { earned = (await showRewardedAd()) === true; } catch { earned = false; }
+  previousFrame = 0;
+  btn.style.display = 'none';
+  if (earned && grantTrial(id)) {
+    equip(id);
+    const v = VARIANTS.find((x) => x.id === id);
+    track('livery_trial_unlocked', { item: id });
+    showToast(`${v?.name || 'Livery'} unlocked for today and equipped`, 3500);
+  } else {
+    showToast('No reward this time: the ad didn’t finish.', 3000);
+  }
+}
+
+// Waits up to `ms` for remove-ads ownership (the store confirms a purchase a
+// moment after the order call returns).
+function waitForAdsRemoved(ms) {
+  return new Promise((resolve) => {
+    if (isAdsRemoved()) { resolve(true); return; }
+    let off = null;
+    const timer = setTimeout(() => { off?.(); resolve(isAdsRemoved()); }, ms);
+    off = onOwnershipChange(() => {
+      if (!isAdsRemoved()) return;
+      clearTimeout(timer);
+      off();
+      resolve(true);
+    });
+  });
+}
+
+// Pre-ad screen, shown right before an interstitial. Resolves 'purchased'
+// (skip the ad; ads are now off for good via the ownership flag) or
+// 'continue' (play the interstitial). No close button, no countdown; taps in
+// the first moment are ignored so a double tap on the win screen can't land.
+const PREADS_ARM_MS = 500;
+function showPreAdScreen(prevRect) {
+  return new Promise((resolve) => {
+    const ov = $('overlay-preads');
+    const buy = $('preads-buy-btn');
+    const cont = $('preads-continue-btn');
+    const msg = $('preads-msg');
+    const priceKnown = () => Number(Boolean(getPrice(REMOVE_ADS)));
+    let busy = false;
+    let done = false;
+    let offOwnership = null;
+    const label = () => { if (!busy) buy.textContent = removeAdsLabel(getPrice(REMOVE_ADS)); };
+
+    const finish = (choice) => {
+      if (done) return;
+      done = true;
+      offOwnership?.();
+      buy.onclick = null;
+      cont.onclick = null;
+      ov.style.display = 'none';
+      resolve(choice);
+    };
+    const purchased = () => {
+      if (done) return;
+      track('preads_purchase', { price_known: priceKnown() });
+      showToast('Ads removed. Thank you!', 3000);
+      finish('purchased');
+    };
+    // Price can arrive late; a purchase can also complete from elsewhere.
+    offOwnership = onOwnershipChange(() => {
+      if (isAdsRemoved()) purchased();
+      else label();
+    });
+
+    busy = false;
+    buy.disabled = false;
+    cont.disabled = false;
+    msg.textContent = '';
+    label();
+    touchMouseReleased();
+    setThrust(false);
+
+    // Put the buttons on the half of the screen away from the tap that got
+    // us here, then make sure neither button covers that spot.
+    const h = window.innerHeight;
+    const prevMid = prevRect ? prevRect.top + prevRect.height / 2 : h;
+    const setPos = (top) => {
+      ov.classList.toggle('at-top', top);
+      ov.classList.toggle('at-bottom', !top);
+    };
+    setPos(prevMid > h / 2);
+    ov.style.display = 'flex';
+    const hits = (el) => {
+      if (!prevRect) return false;
+      const r = el.getBoundingClientRect();
+      return r.left < prevRect.right && r.right > prevRect.left && r.top < prevRect.bottom && r.bottom > prevRect.top;
+    };
+    if (hits(buy) || hits(cont)) setPos(!ov.classList.contains('at-top'));
+    const armedAt = performance.now() + PREADS_ARM_MS;
+    track('preads_offer_shown', { price_known: priceKnown() });
+
+    buy.onclick = async () => {
+      if (busy || done || performance.now() < armedAt) return;
+      busy = true;
+      buy.disabled = true;
+      cont.disabled = true;
+      msg.textContent = '';
+      buy.textContent = 'Opening store…';
+      let message = null;
+      try { message = await purchaseRemoveAds(); } catch { message = 'Something went wrong with the purchase. Please try again.'; }
+      if (!message && !isAdsRemoved()) await waitForAdsRemoved(4000);
+      if (done) return;
+      if (isAdsRemoved()) { purchased(); return; }
+      busy = false;
+      buy.disabled = false;
+      cont.disabled = false;
+      label();
+      track('preads_purchase_failed', { reason: message ? 'error' : 'cancelled', price_known: priceKnown() });
+      msg.textContent = message || 'Purchase not completed.';
+    };
+    cont.onclick = () => {
+      if (busy || done || performance.now() < armedAt) return;
+      track('preads_continue', { price_known: priceKnown() });
+      finish('continue');
+    };
+  });
+}
+
 function signedSeconds(ms) {
   return `${ms < 0 ? '−' : '+'}${(Math.abs(ms) / 1000).toFixed(2)}s`;
 }
@@ -2148,6 +2336,8 @@ function showWinScreen(r) {
   } else {
     liveryBtn.style.display = 'none';
   }
+
+  renderWinOffers();
 
   $('win-daily-btn').textContent = r.daily ? 'Normal run' : `📅 Daily: ${dailyFor().name}`;
   $('win-board').style.display = r.daily ? 'none' : '';
@@ -2248,11 +2438,11 @@ window.addEventListener('load', () => {
 
   function updateNoAdsBtn() {
     if (isAdsRemoved()) {
-      noAdsBtn.textContent = 'No Ads ✓';
+      noAdsBtn.textContent = 'Ads removed ✓';
       noAdsBtn.disabled = true;
       noAdsBtn.style.opacity = '0.5';
     } else {
-      noAdsBtn.textContent = `No Ads ${getPrice(REMOVE_ADS) || ''}`.trim();
+      noAdsBtn.textContent = removeAdsLabel(getPrice(REMOVE_ADS), ' · ');
       noAdsBtn.disabled = false;
       noAdsBtn.style.opacity = '';
     }
@@ -2332,13 +2522,14 @@ window.addEventListener('load', () => {
   // Init IAP — also silently restores any existing purchase from the store account
   initPurchases(() => {
     updateNoAdsBtn();
+    updateWinNoAds();
     updateAnalyticsDefaults();
   });
   updateAnalyticsDefaults();
   track('game_open');
 });
 
-// Initialise AdMob banner (no-op in browser)
+// Initialise AdMob (interstitial + rewarded; no banner). No-op in the browser.
 initAdMob();
 
 // start game on load
@@ -2363,6 +2554,15 @@ window.addEventListener('load', () => {
   activeGame = game;
   // dev-only test hook (screenshots); stripped from production builds
   if (import.meta.env?.DEV) { window.__game = game; window.__input = Input; } // eslint-disable-line no-underscore-dangle
+  if (import.meta.env?.DEV) {
+    // Screenshot hooks for Bundle 6: stub a localized price, open the pre-ad
+    // screen, and force the win-screen offers on the web.
+    window.__monet = { // eslint-disable-line no-underscore-dangle
+      setPrice: (price) => __setDevPrice(REMOVE_ADS, price),
+      preAd: (rect = null) => showPreAdScreen(rect),
+      forceOffers: (on = true) => { devForceOffers = on; renderWinOffers(); },
+    };
+  }
   // Re-skin when the player equips something, or when ownership changes (a
   // refund reverts to the default skin).
   onCosmeticsChange(() => game.applyCosmetics());
@@ -2370,28 +2570,42 @@ window.addEventListener('load', () => {
 
   // Leaving the win screen to fly (Fly again / daily switch): counts the win
   // for the ad caps and may show an interstitial (skipped for ad-free users).
-  async function leaveWinScreen(next) {
+  // `from` is the tapped button, so the pre-ad screen keeps its buttons away
+  // from that spot.
+  let leaving = false;
+  async function leaveWinScreen(next, from) {
+    if (leaving) return;
+    leaving = true;
+    const fromRect = from?.getBoundingClientRect?.() || null;
     hideScoreboard();
     winResult = null;
     recordWin();
-    // Interstitials are capped (first win free, then every 2nd win, minimum gap)
-    // and come from a preloaded ad, so there is no waiting spinner.
-    if (shouldShowInterstitial()) {
-      adPlaying = true;
-      await showInterstitialAd().catch(() => {});
-      adPlaying = false;
+    // Interstitials are capped (adpolicy.js) and come from a preloaded ad, so
+    // there is no waiting spinner. The pre-ad screen appears only when one
+    // would actually play now, which also rules out the web and buyers.
+    if (shouldShowInterstitial() && !isAdsRemoved()) {
+      const choice = await showPreAdScreen(fromRect);
+      if (choice === 'continue' && !isAdsRemoved()) {
+        adPlaying = true;
+        await showInterstitialAd().catch(() => {});
+        adPlaying = false;
+      }
     }
+    leaving = false;
     previousFrame = 0;
     next();
   }
   // Fly again: quick restart in the same mode (normal or daily).
-  document.getElementById('close-scoreboard-btn').addEventListener('click', () => {
-    leaveWinScreen(() => game.restartRun('play_again'));
+  document.getElementById('close-scoreboard-btn').addEventListener('click', (e) => {
+    leaveWinScreen(() => game.restartRun('play_again'), e.currentTarget);
   });
   // Switch between the daily challenge and normal runs.
-  document.getElementById('win-daily-btn').addEventListener('click', () => {
-    leaveWinScreen(() => game.setDaily(!game.daily));
+  document.getElementById('win-daily-btn').addEventListener('click', (e) => {
+    leaveWinScreen(() => game.setDaily(!game.daily), e.currentTarget);
   });
+  // Optional win-screen offers (rewarded livery of the day, remove ads).
+  document.getElementById('win-reward-btn').addEventListener('click', watchAdForLivery);
+  document.getElementById('win-noads-btn').addEventListener('click', buyRemoveAdsFromWin);
   // A livery just unlocked by a medal: open the Hangar on it. Back returns here.
   document.getElementById('win-livery-btn').addEventListener('click', () => {
     hideScoreboard();

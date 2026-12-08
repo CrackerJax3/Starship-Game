@@ -358,6 +358,28 @@
 		#overlay-scoreboard #scoreboard-table { margin-bottom: 8px; }
 		#overlay-scoreboard #scoreboard-status:empty { display: none; }
 		.btn-fly { display: block; width: 100%; margin: 0 0 8px; min-height: 56px; font-size: 1.35em; font-weight: 700; letter-spacing: 1px; }
+		/* Bundle 6: optional offers on the win screen (never during flight) */
+		.win-offer { width: 100%; margin: 6px 0 0; font-size: 0.95em; min-height: 44px; white-space: normal; touch-action: manipulation; }
+		.win-offer:disabled { opacity: 0.6; cursor: default; }
+		.win-noads { display: block; width: 100%; margin: 6px 0 0; padding: 8px 4px; min-height: 40px; background: none; border: none; color: #9fd0ff;
+			font-family: var(--font-ui); font-size: 0.95em; text-decoration: underline; cursor: pointer; white-space: normal; touch-action: manipulation; }
+
+		/* Pre-ad screen (before every interstitial). Policy notes: no close/X,
+		   no countdown, both choices large and clearly labelled, far apart, and
+		   placed away from where the previous screen's button was tapped. */
+		#overlay-preads { z-index: 30; background: rgba(0, 0, 0, 0.9); flex-direction: column; padding: 24px 0; }
+		#overlay-preads.at-top { justify-content: flex-start; }
+		#overlay-preads.at-bottom { justify-content: flex-end; }
+		#overlay-preads .overlay-box { padding: 26px 22px; display: flex; flex-direction: column; }
+		.preads-title { font-size: 1.6em; font-weight: 700; margin-bottom: 6px; }
+		.preads-text { margin-bottom: 18px !important; font-size: 1.05em !important; color: rgba(255, 255, 255, 0.8) !important; }
+		.preads-btn { width: 100%; margin: 0; min-height: 60px; font-size: 1.25em; font-weight: 700; white-space: normal; touch-action: manipulation; }
+		.preads-btn:disabled { opacity: 0.6; cursor: default; }
+		#preads-buy-btn { background: rgba(29, 115, 255, 0.8); border-color: #6aa5ff; }
+		.preads-note { font-size: 0.9em !important; color: rgba(255, 255, 255, 0.6) !important; margin: 8px 0 0 !important; }
+		.preads-gap { height: 72px; flex: none; }
+		#preads-continue-btn { background: rgba(255, 255, 255, 0.1); }
+		#preads-msg { min-height: 2.6em; margin: 12px 0 0 !important; font-size: 0.95em !important; color: #ffcf7a !important; }
 
 		/* Checkpoint resume toast */
 		#crash-toast {
@@ -509,7 +531,7 @@
 				<button class="btn" id="pause-share-btn">Share</button>
 				<button class="btn" id="pause-hangar-btn">Hangar</button>
 				<button class="btn" id="pause-ghost-btn">Ghost: On</button>
-				<button class="btn" id="pause-noads-btn">No Ads</button>
+				<button class="btn" id="pause-noads-btn">Remove ads</button>
 				<button class="btn btn-primary" id="pause-resume-btn">Continue</button>
 			</div>
 			<p class="disclaimer" style="margin:10px 0 0 !important">Unofficial fan game. Not affiliated with SpaceX.</p>
@@ -529,6 +551,20 @@
 				<button class="btn" id="hangar-close-btn">Back</button>
 				<button id="hangar-restore-btn">Restore purchases</button>
 			</div>
+		</div>
+	</div>
+
+	<!-- Pre-ad screen: shown only right before an interstitial would play (native
+	     app, not ad-free, caps passed, ad loaded). The game is paused meanwhile. -->
+	<div id="overlay-preads" class="overlay at-top" style="display:none" role="dialog" aria-labelledby="preads-title">
+		<div class="overlay-box">
+			<div class="preads-title" id="preads-title">Ad break</div>
+			<p class="preads-text">An ad plays next. Go ad-free for good with a one-time purchase.</p>
+			<button class="btn preads-btn" id="preads-buy-btn">Remove ads</button>
+			<p class="preads-note">One-time purchase · no more ads</p>
+			<p id="preads-msg" aria-live="polite"></p>
+			<div class="preads-gap"></div>
+			<button class="btn preads-btn" id="preads-continue-btn">Continue to ads</button>
 		</div>
 	</div>
 
@@ -561,6 +597,8 @@
 			<p id="win-gap" class="win-sub"></p>
 			<p id="win-next" class="win-sub"></p>
 			<button class="btn win-livery" id="win-livery-btn" style="display:none"></button>
+			<button class="btn win-offer" id="win-reward-btn" style="display:none"></button>
+			<button class="win-noads" id="win-noads-btn" style="display:none">Remove ads</button>
 			<div id="win-board">
 				<div class="board-tabs" id="win-tabs"></div>
 				<p id="scoreboard-status"></p>
