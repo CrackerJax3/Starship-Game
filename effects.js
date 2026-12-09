@@ -34,7 +34,6 @@ const SPRITE_STOPS = {
   dust: [[0, 'rgba(205,180,140,0.9)'], [0.6, 'rgba(190,165,125,0.4)'], [1, 'rgba(180,160,120,0)']],
   star: [[0, 'rgba(255,255,255,1)'], [0.25, 'rgba(230,240,255,0.7)'], [1, 'rgba(200,220,255,0)']],
   raptorGlow: [[0, 'rgba(240,244,255,0.95)'], [0.3, 'rgba(196,170,255,0.5)'], [0.65, 'rgba(170,100,230,0.16)'], [1, 'rgba(150,80,210,0)']],
-  sunGlow: [[0, 'rgba(255,240,190,0.75)'], [0.35, 'rgba(255,210,120,0.28)'], [1, 'rgba(255,190,90,0)']],
 };
 function sprite(key) { return softSprite(key, SPRITE_STOPS[key], key === 'star' ? 16 : 64); }
 
@@ -616,26 +615,55 @@ export function sunAlpha(shipY) {
   return t * t * (3 - 2 * t); // smoothstep
 }
 
-// --- Sun with a soft additive glow, right of centre, clear of the HUD.
-export function renderSun(ctx, img, W, H, shipY) {
-  const fade = sunAlpha(shipY);
+// --- Sun: a small, gently shaded disc with a soft bloom and a faint warm
+// tint in the surrounding sky. Three cached radial sprites, stretched with
+// drawImage each frame (no per-frame gradients, no shadowBlur).
+const SUN_STOPS = {
+  // wide, very faint warm wash over the sky around the sun
+  sunSky: [[0, 'rgba(255,238,205,0.34)'], [0.3, 'rgba(255,230,195,0.14)'], [0.65, 'rgba(255,225,190,0.04)'], [1, 'rgba(255,220,185,0)']],
+  // additive bloom: bright close in, falling off quickly
+  sunBloom: [[0, 'rgba(255,252,236,0.95)'], [0.1, 'rgba(255,246,218,0.6)'], [0.25, 'rgba(255,234,190,0.2)'], [0.55, 'rgba(255,225,175,0.05)'], [1, 'rgba(255,220,170,0)']],
+  // the disc: warm white core, pale yellow toward a soft (not hard) edge
+  sunDisc: [[0, 'rgba(255,255,250,1)'], [0.5, 'rgba(255,252,236,1)'], [0.78, 'rgba(255,243,200,1)'], [0.9, 'rgba(255,233,175,0.75)'], [1, 'rgba(255,226,165,0)']],
+};
+const sunSprite = (key) => softSprite(key, SUN_STOPS[key], key === 'sunDisc' ? 96 : 128);
+
+// Pure layout: where the sun sits and how big it is for a W x H view at
+// ship altitude shipY. Right of centre, below the HUD, well above the
+// horizon; sinks a little as you climb (the horizon drops away).
+export function sunLayout(W, H, shipY) {
+  const r = Math.max(15, Math.min(26, Math.min(W, H) * 0.048)); // disc radius, CSS px
+  const climb = Math.min(60, Math.max(0, -shipY / 400));
+  return {
+    x: W * 0.8,
+    y: Math.max(130, H * 0.36) + climb,
+    r,
+    fade: sunAlpha(shipY),
+    air: airDensity(shipY),
+  };
+}
+
+export function renderSun(ctx, W, H, shipY) {
+  const {
+    x, y, r, fade, air,
+  } = sunLayout(W, H, shipY);
   if (fade <= 0) return;
-  const size = Math.max(54, Math.min(90, Math.min(W, H) * 0.13));
-  const x = W * 0.84;
-  const y = H * 0.47 + Math.min(60, Math.max(0, -shipY / 400));
-  const air = airDensity(shipY);
   ctx.save();
+  // sky tint (normal blending so it stays subtle on the blue)
+  const ts = Math.max(W, H) * 0.9;
+  ctx.globalAlpha = (0.55 + 0.45 * air) * fade;
+  ctx.drawImage(sunSprite('sunSky'), x - ts / 2, y - ts / 2, ts, ts);
+  // bloom (additive); a touch bigger in thick air
   ctx.globalCompositeOperation = 'lighter';
-  const gs = size * (3.2 + 1.5 * air);
-  ctx.globalAlpha = (0.5 + 0.4 * air) * fade;
-  ctx.drawImage(sprite('sunGlow'), x - gs / 2, y - gs / 2, gs, gs);
+  const bs = r * (8 + 3 * air);
+  ctx.globalAlpha = (0.5 + 0.3 * air) * fade;
+  ctx.drawImage(sunSprite('sunBloom'), x - bs / 2, y - bs / 2, bs, bs);
+  // disc
+  ctx.globalCompositeOperation = 'source-over';
+  const ds = (r * 2) / 0.92; // the sprite's soft edge falls off over the last ~8%
+  ctx.globalAlpha = fade;
+  ctx.drawImage(sunSprite('sunDisc'), x - ds / 2, y - ds / 2, ds, ds);
   ctx.restore();
-  if (img && img.complete && img.naturalWidth) {
-    ctx.save();
-    ctx.globalAlpha = 0.95 * fade;
-    ctx.drawImage(img, x - size / 2, y - size / 2, size, size);
-    ctx.restore();
-  }
 }
 
 // Sky: vertical gradient with horizon haze, darkening to black in space.

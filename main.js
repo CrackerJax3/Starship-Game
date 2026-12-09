@@ -32,6 +32,7 @@ import {
 } from './effects.js';
 import { crashReason, tiltOff, CAPTURE_HALF_PX } from './crash.js';
 import { PadFx } from './launchfx.js';
+import { knobCueAngle, chevronPoints } from './stick.js';
 import {
   initPurchases, purchaseRemoveAds, isAdsRemoved, getPrice, ownedProducts, onOwnershipChange,
   purchasesSupported, __setDevPrice,
@@ -239,70 +240,67 @@ function renderJoystick(game, engineFiring) {
   const cy = joystickCenter.y;
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.globalAlpha = stickVis * (0.6 + 0.4 * stickActive);
-  // base: dark glass disc with a rim and a thrust chevron at the top
-  const bg = ctx.createRadialGradient(cx, cy, R * 0.2, cx, cy, R);
-  // lighter glass while the engine fires so the plume (which runs right
-  // under the stick on a phone) still reads through it
-  const glass = engineFiring ? 0.45 : 1;
-  bg.addColorStop(0, `rgba(10, 18, 34, ${0.18 * glass})`);
-  bg.addColorStop(1, `rgba(10, 18, 34, ${0.42 * glass})`);
-  ctx.fillStyle = bg;
+  ctx.globalAlpha = stickVis * (0.7 + 0.3 * stickActive);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  // Base: faint dark fill + thin light ring over a thin dark ring, so it
+  // reads on bright sky, black space and the plume running underneath.
   ctx.beginPath();
   ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(8, 14, 26, 0.16)';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(200, 225, 255, 0.35)';
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.28)';
+  ctx.lineWidth = 3.5;
   ctx.stroke();
-  ctx.strokeStyle = 'rgba(255, 190, 90, 0.7)';
-  ctx.lineWidth = 3;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(cx - R * 0.14, cy - R * 0.78);
-  ctx.lineTo(cx, cy - R * 0.9);
-  ctx.lineTo(cx + R * 0.14, cy - R * 0.78);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+  ctx.lineWidth = 1.5;
   ctx.stroke();
-  // thumb: offset scaled with the drawn size so it stays inside the base
+  // thrust tick at the top of the ring
+  const tick = chevronPoints(cx, cy - R * 0.8, -Math.PI / 2, Math.max(6, R * 0.13));
+  const strokePath = (pts, dark, light, w) => {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.strokeStyle = dark;
+    ctx.lineWidth = w + 2;
+    ctx.stroke();
+    ctx.strokeStyle = light;
+    ctx.lineWidth = w;
+    ctx.stroke();
+  };
+  strokePath(tick, 'rgba(0, 0, 0, 0.25)', 'rgba(255, 255, 255, 0.55)', 1.5);
+  // Knob: offset scaled with the drawn size so it stays inside the base
   let tx = cx;
   let ty = cy;
   if (touching && Input.x !== undefined) {
     const k = R / joystickRadius;
     tx = cx + (Input.x - cx) * k;
     ty = cy + (Input.y - cy) * k;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(tx, ty);
-    ctx.stroke();
   }
   const tr = R * 0.42;
   if (engineFiring) {
-    ctx.globalAlpha *= 0.7; // let the plume show through the thumb a little
-    ctx.shadowColor = 'rgba(255, 150, 40, 0.95)';
-    ctx.shadowBlur = 16;
+    // firing cue: a soft warm halo ring just outside the knob
+    ctx.beginPath();
+    ctx.arc(tx, ty, tr + 4, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255, 196, 140, 0.28)';
+    ctx.lineWidth = 6;
+    ctx.stroke();
   }
-  const tg = ctx.createRadialGradient(tx - tr * 0.35, ty - tr * 0.4, tr * 0.1, tx, ty, tr);
-  tg.addColorStop(0, '#f6f9ff');
-  tg.addColorStop(0.55, '#aebdd2');
-  tg.addColorStop(1, '#5f7290');
-  ctx.fillStyle = tg;
   ctx.beginPath();
   ctx.arc(tx, ty, tr, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(14, 22, 38, 0.32)'; // dark backing under the frosted face
   ctx.fill();
-  ctx.shadowBlur = 0;
-  ctx.shadowColor = 'transparent';
-  ctx.strokeStyle = engineFiring ? 'rgba(255, 170, 60, 0.95)' : 'rgba(20, 30, 50, 0.45)';
-  ctx.lineWidth = 2;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.32)';
+  ctx.lineWidth = 3.5;
   ctx.stroke();
-  // grip ridges
-  ctx.strokeStyle = 'rgba(30, 45, 70, 0.22)';
+  ctx.strokeStyle = engineFiring ? 'rgba(255, 226, 190, 0.95)' : 'rgba(255, 255, 255, 0.85)';
   ctx.lineWidth = 1.5;
-  [0.62, 0.36].forEach((f) => {
-    ctx.beginPath();
-    ctx.arc(tx, ty, tr * f, 0, Math.PI * 2);
-    ctx.stroke();
-  });
+  ctx.stroke();
+  // direction cue on the knob
+  const cue = knobCueAngle(tx - cx, ty - cy, R);
+  strokePath(chevronPoints(tx, ty, cue, tr * 0.5), 'rgba(0, 0, 0, 0.3)', 'rgba(255, 255, 255, 0.92)', 2);
   ctx.restore();
 }
 
@@ -355,7 +353,6 @@ const Images = {
   ground: img('./images/Ground.png'),
   earth: img('./images/Earth1.png'),
   arrow_white: img('./images/Arrow White.png'),
-  sun: img('./StarshipSprites/sun.png'),
   clouds: [
     img('./StarshipSprites/cloud1.png'),
     img('./StarshipSprites/cloud2.png'),
@@ -1616,7 +1613,7 @@ class Game {
     // Background: gradient sky, sun, far clouds {
     renderSky(ctx, window.innerWidth, window.innerHeight, view.y);
     let scale;
-    renderSun(ctx, Images.sun, window.innerWidth, window.innerHeight, view.y);
+    renderSun(ctx, window.innerWidth, window.innerHeight, view.y);
     this.clouds.render(ctx, this.Camera, window.innerWidth, window.innerHeight, view.y, false);
     // }
     // Ground {
