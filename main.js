@@ -31,6 +31,7 @@ import {
   Fx, StarField, Clouds, drawExhaust, plumeSize, airDensity, renderSun, renderSky,
 } from './effects.js';
 import { crashReason, tiltOff, CAPTURE_HALF_PX } from './crash.js';
+import { PadFx } from './launchfx.js';
 import {
   initPurchases, purchaseRemoveAds, isAdsRemoved, getPrice, ownedProducts, onOwnershipChange,
   purchasesSupported, __setDevPrice,
@@ -51,6 +52,10 @@ const PI_ON_180 = Math.PI / 180;
 const GROUND_LEVEL = 100;
 // Ground under the launch mount's legs: where the plume splashes and billows.
 const PAD_FLOOR_Y = GROUND_LEVEL + 215;
+// Top of the launch mount, just under the engines, and its leg spacing
+// (water deluge / steam, see launchfx.js).
+const PAD_DECK_Y = GROUND_LEVEL + 150;
+const PAD_LEG_X = 42;
 const LAUNCH_COUNTDOWN_MS = 5000; // first launch of a session (player-started)
 const QUICK_COUNTDOWN_MS = 2000; // retry after a full restart (starts by itself)
 const TUTORIAL_KEY = 'tutorialDone'; // first-run controls overlay finished
@@ -568,6 +573,11 @@ class Game {
     this.splitText = ''; // "-1.20s vs NAME" shown under checkpoint text
     this.particles = []; // legacy particle list (no longer filled)
     this.fx = new Fx(); // exhaust smoke, explosions, dust (see effects.js)
+    // water deluge in the countdown, steam at ignition (see launchfx.js)
+    this.padFx = new PadFx({
+      padX: 0, deckY: PAD_DECK_Y, floorY: PAD_FLOOR_Y, legX: PAD_LEG_X,
+    });
+    this.padBillow = 0;
     this.starField = new StarField();
     this.clouds = new Clouds(Images.clouds);
     this.crashHold = null; // { until, reason, ... } freeze-frame after a crash
@@ -690,6 +700,8 @@ class Game {
     this.catchFlash = null;
     this.catchCam = null;
     this.fx.clear();
+    this.padFx.reset();
+    this.padBillow = 0;
     this.starlinksDeployed = 0;
     this.deployToken += 1;
     this.throttles.clear();
@@ -1042,6 +1054,7 @@ class Game {
   Update(deltaTime) {
     const game = this;
     this.fx.update(deltaTime);
+    this.padFx.update(deltaTime, { deluge: this.started && !this.launched, billow: this.padBillow });
     // Crash freeze-frame: the world holds still (clock included) while the
     // explosion plays, then the normal resume/restart flow runs.
     if (this.crashHold) {
@@ -1059,6 +1072,7 @@ class Game {
           this.missionStartTime = performance.now();
           if (this.pendingGhost) { this.ghost = this.pendingGhost; this.pendingGhost = null; }
           track('run_start');
+          this.padFx.ignite(); // the deluge water flashes to steam
           // move and rotate the ship slightly
           //this.ship.x = -20;
           this.ship.rotation = -91;
@@ -1354,6 +1368,7 @@ class Game {
   // Ease each vehicle's flame toward its throttle; emit exhaust smoke in the
   // lower atmosphere and a ground billow near the pad (both capped in Fx).
   updateExhaust(deltaTime, engineFiring) {
+    this.padBillow = 0;
     let target = 1; // keyboard: full thrust
     const ja = this.input.joystickAngle;
     if (!(this.input.KeyW || this.input.Space) && Input.MouseDown && ja !== null && ja !== undefined
@@ -1378,11 +1393,11 @@ class Game {
         const at = sh.image.width * 0.48 + len * (0.35 + Math.random() * 0.65);
         this.fx.exhaustSmoke(sh.x + Math.cos(back) * at, sh.y + Math.sin(back) * at, back, low, D / 40);
       }
-      const nx = sh.x + Math.cos(back) * (sh.image.width * 0.48 + len);
       const ny = sh.y + Math.sin(back) * (sh.image.width * 0.48 + len);
       const groundY = PAD_FLOOR_Y;
-      if (ny > groundY - 400 && Math.random() < deltaTime * 30 * throttle) {
-        this.fx.groundBillow(nx, groundY, Math.min(1, (ny - (groundY - 400)) / 300));
+      if (ny > groundY - 400) {
+        // plume tail near the pad: feed the steam cloud (capped in PadFx)
+        this.padBillow = Math.max(this.padBillow, throttle * Math.min(1, (ny - (groundY - 400)) / 300));
       }
     });
   }
@@ -1670,6 +1685,7 @@ class Game {
       const throttle = this.throttles.get(sh) || 0;
       if (throttle > 0.03) drawExhaust(ctx, this.Camera, sh, throttle, airDensity(sh.y), now, this.plumeKind(sh), PAD_FLOOR_Y);
     });
+    this.padFx.render(ctx, this.Camera, window.innerWidth, window.innerHeight);
     this.fx.render(ctx, this.Camera, window.innerWidth, window.innerHeight);
     // near clouds pass in front of the vehicle (speed cue)
     this.clouds.render(ctx, this.Camera, window.innerWidth, window.innerHeight, this.ship.y, true);
