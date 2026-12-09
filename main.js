@@ -32,6 +32,7 @@ import {
 } from './effects.js';
 import { crashReason, tiltOff, CAPTURE_HALF_PX } from './crash.js';
 import { PadFx } from './launchfx.js';
+import { Plants } from './plants.js';
 import { knobCueAngle, chevronPoints } from './stick.js';
 import {
   initPurchases, purchaseRemoveAds, isAdsRemoved, getPrice, ownedProducts, onOwnershipChange,
@@ -350,7 +351,7 @@ const Images = {
   launchpad: img('./images/Launchpad.png'),
   tower: img('./StarshipSprites/Tower.png'),
   chopsticks: img('./StarshipSprites/Chopsticks.png'),
-  ground: img('./images/Ground.png'),
+  ground: img('./images/Ground-bare.png'), // tufts stripped; plants.js draws the vegetation
   earth: img('./images/Earth1.png'),
   arrow_white: img('./images/Arrow White.png'),
   clouds: [
@@ -613,6 +614,13 @@ class Game {
     this.scene = new Scene();
     const ground = new GameObject(0, 220, 0, Images.ground);
     this.scene.add(ground);
+    // coastal vegetation on the ground strip (behind the pad, tower and ship)
+    this.plants = new Plants({
+      dpr: () => dpr,
+      gust: () => this.padBillow,
+      keepOut: () => ({ x: joystickCenter.x, y: joystickCenter.y, r: joystickRadius * 1.3 + 8 }),
+    });
+    this.scene.add(this.plants);
     const launchpad = new GameObject(0, 300, 0, Images.launchpad);
     this.scene.add(launchpad);
     const tower = new GameObject(0, 40, 0, Images.tower);
