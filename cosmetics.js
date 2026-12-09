@@ -2,8 +2,6 @@ import { isOwned } from './inapppurchase.js';
 import { COSMETICS_BUNDLE } from './products.js';
 import { track } from './analytics.js';
 import { bestMedal, atLeast, MEDAL_INFO } from './medals.js';
-import { dayKey } from './daily.js';
-import { liveryOfTheDay, trialActive } from './adpolicy.js';
 
 // Cosmetics change only how things look, never how they fly, so leaderboard
 // times stay comparable.
@@ -14,7 +12,8 @@ import { liveryOfTheDay, trialActive } from './adpolicy.js';
 // `product` is the catalog ID in products.js; free variants have none.
 // `medal` variants are free and unlock on this device once the player's best
 // medal (normal runs, see medals.js) reaches that tier. Never sold, and not
-// part of the store bundle.
+// part of the store bundle. `ribbon`: optional colours painted as bands across
+// the hull (see paintRibbon), so a medal livery reads differently from a store one.
 
 export const SLOTS = [
   { id: 'starship', name: 'Starship' },
@@ -27,7 +26,11 @@ export const VARIANTS = [
   { id: 'starship_stainless', slot: 'starship', name: 'Stainless', product: 'skin_starship_stainless', palette: { dark: '#7c8288', light: '#ffffff' } },
   { id: 'starship_gold', slot: 'starship', name: 'Gold Foil', product: 'skin_starship_gold', palette: { dark: '#a87400', light: '#fff2b0' } },
   { id: 'starship_mars', slot: 'starship', name: 'Mars Red', product: 'skin_starship_mars', palette: { dark: '#8a1c0c', light: '#ffc2a8' } },
-  { id: 'starship_medal_gold', slot: 'starship', name: 'Gold Medal', medal: 'gold', palette: { dark: '#7a5200', light: '#fff4c2' }, glow: '#ffcc33' },
+  // Deliberately not gold: a deep bronze-copper hull with a red-white-blue
+  // medal-ribbon band, so it can't be mistaken for the paid Gold Foil.
+  {
+    id: 'starship_medal_gold', slot: 'starship', name: 'Gold Medal', medal: 'gold', palette: { dark: '#6e3a12', light: '#f4c69c' }, glow: '#ff8a3d', ribbon: ['#d0142c', '#ffffff', '#1f46c8'],
+  },
 
   { id: 'booster_default', slot: 'booster', name: 'Factory' },
   { id: 'booster_gold', slot: 'booster', name: 'Gold Foil', product: 'skin_booster_gold', palette: { dark: '#3d2a00', light: '#ffd65c' } },
@@ -55,38 +58,14 @@ function defaultFor(slot) {
   return VARIANTS.find((v) => v.slot === slot && !v.product && !v.medal);
 }
 
-// ── Rewarded "livery of the day" (Bundle 6) ─────────────────────────────────
-// Watching a rewarded video on the win screen unlocks today's store livery
-// until midnight UTC. Stored as { id, day }; it simply expires the next day.
-const TRIAL_KEY = 'liveryTrial';
-let _trial = null;
-try { _trial = JSON.parse(localStorage.getItem(TRIAL_KEY) || 'null'); } catch { _trial = null; }
-
 function owns(v) {
   return isOwned(v.product) || isOwned(COSMETICS_BUNDLE);
-}
-
-export function todaysLivery() {
-  return liveryOfTheDay(VARIANTS, dayKey());
-}
-
-// True while a store livery is unlocked only by today's rewarded video.
-export function isTrial(v) {
-  return Boolean(v?.product) && !owns(v) && trialActive(_trial, v.id, dayKey());
-}
-
-export function grantTrial(id) {
-  const v = variant(id);
-  if (!v?.product) return false;
-  _trial = { id: v.id, day: dayKey() };
-  try { localStorage.setItem(TRIAL_KEY, JSON.stringify(_trial)); } catch { /* ignore */ }
-  return true;
 }
 
 export function isUnlocked(v) {
   if (!v) return false;
   if (v.medal) return atLeast(bestMedal(), v.medal);
-  return !v.product || owns(v) || trialActive(_trial, v.id, dayKey());
+  return !v.product || owns(v);
 }
 
 // "Silver medal" etc., for locked medal liveries.
@@ -174,6 +153,23 @@ function artFor(v) {
   return loaded(img) ? img : null;
 }
 
+// Medal-ribbon accent: adjacent bands across the hull between x0 and x1 (the
+// sprite's length runs along x, nose at x1), painted only over opaque pixels.
+const RIBBON_AT = 0.6; // fraction of the length, from the tail
+function paintRibbon(ctx, h, x0, x1, colours) {
+  if (!colours?.length) return;
+  const len = x1 - x0;
+  const band = Math.max(2, Math.round(len * 0.028));
+  const start = Math.round(x0 + len * RIBBON_AT);
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-atop';
+  colours.forEach((c, i) => {
+    ctx.fillStyle = c;
+    ctx.fillRect(start + i * band, 0, band, h);
+  });
+  ctx.restore();
+}
+
 // Apply a variant to a single sprite. Returns the base image when nothing to do.
 function skin(base, v) {
   if (!v || (!v.palette && !v.src) || !loaded(base)) return base;
@@ -183,6 +179,7 @@ function skin(base, v) {
   try {
     const c = canvasFrom(base);
     recolour(c.getContext('2d'), c.width, c.height, 0, c.width, v.palette);
+    paintRibbon(c.getContext('2d'), c.height, 0, c.width, v.ribbon);
     return v.glow ? withGlow(c, v.glow) : c;
   } catch (e) {
     console.warn('Cosmetic recolour failed:', e); // e.g. tainted canvas
@@ -215,6 +212,7 @@ function skinFullStack(base, shipV, boosterV) {
     const ctx = c.getContext('2d');
     if (boosterV?.palette) recolour(ctx, c.width, c.height, 0, FULLSTACK_SPLIT_X, boosterV.palette);
     if (shipV?.palette) recolour(ctx, c.width, c.height, FULLSTACK_SPLIT_X, c.width, shipV.palette);
+    paintRibbon(ctx, c.height, FULLSTACK_SPLIT_X, c.width, shipV?.ribbon);
     return c;
   } catch (e) {
     console.warn('Cosmetic recolour failed:', e);

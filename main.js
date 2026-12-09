@@ -17,9 +17,9 @@ import {
 } from './ghost.js';
 import {
   initAdMob, showInterstitialAd, showRewardedAd, recordWin, shouldShowInterstitial, shouldOfferRewarded,
-  adsActive, interstitialsThisSession, rewardedAvailable, msSinceLastAd,
+  adsActive, interstitialsThisSession,
 } from './admob.js';
-import { removeAdsLabel, shouldOfferLivery } from './adpolicy.js';
+import { removeAdsLabel } from './adpolicy.js';
 import { track, setAnalyticsDefaults } from './analytics.js';
 import { Share } from '@capacitor/share';
 import { App } from '@capacitor/app';
@@ -37,7 +37,7 @@ import {
 } from './inapppurchase.js';
 import { REMOVE_ADS } from './products.js';
 import {
-  initCosmetics, sprite, onCosmeticsChange, VARIANTS, isUnlocked, SLOTS, todaysLivery, grantTrial, equip,
+  initCosmetics, sprite, onCosmeticsChange, VARIANTS, isUnlocked,
 } from './cosmetics.js';
 import { initHangar, openHangar } from './hangar.js';
 import {
@@ -2111,32 +2111,6 @@ function updateWinNoAds() {
   link.style.display = 'block';
 }
 
-// Rewarded "livery of the day" and an in-context remove-ads link on the win
-// screen. Both are optional and never shown during flight.
-function renderWinOffers() {
-  const force = import.meta.env?.DEV && devForceOffers;
-  const btn = $('win-reward-btn');
-  const liv = todaysLivery();
-  const offer = force || shouldOfferLivery({
-    livery: liv,
-    unlocked: isUnlocked(liv),
-    rewardReady: rewardedAvailable(),
-    msSinceLastAd: msSinceLastAd(),
-    adsRemoved: isAdsRemoved(),
-  });
-  if (offer && liv) {
-    const slot = SLOTS.find((x) => x.id === liv.slot)?.name || '';
-    btn.textContent = `🎬 Optional: watch an ad to fly the ${liv.name} ${slot} today`;
-    btn.dataset.livery = liv.id;
-    btn.disabled = false;
-    btn.style.display = '';
-    if (!force) track('ad_rewarded_offered', { placement: 'win_livery', item: liv.id });
-  } else {
-    btn.style.display = 'none';
-  }
-  updateWinNoAds();
-}
-
 async function buyRemoveAdsFromWin() {
   const link = $('win-noads-btn');
   if (link.disabled || isAdsRemoved()) return;
@@ -2148,27 +2122,6 @@ async function buyRemoveAdsFromWin() {
   if (message) showToast(message, 4000);
   if (isAdsRemoved()) showToast('Ads removed. Thank you!', 3000);
   updateWinNoAds();
-}
-
-async function watchAdForLivery() {
-  const btn = $('win-reward-btn');
-  const id = btn.dataset.livery;
-  if (btn.disabled || !id) return;
-  btn.disabled = true;
-  btn.textContent = 'Loading ad…';
-  track('ad_rewarded_accepted', { placement: 'win_livery', item: id });
-  let earned = false;
-  try { earned = (await showRewardedAd()) === true; } catch { earned = false; }
-  previousFrame = 0;
-  btn.style.display = 'none';
-  if (earned && grantTrial(id)) {
-    equip(id);
-    const v = VARIANTS.find((x) => x.id === id);
-    track('livery_trial_unlocked', { item: id });
-    showToast(`${v?.name || 'Livery'} unlocked for today and equipped`, 3500);
-  } else {
-    showToast('No reward this time: the ad didn’t finish.', 3000);
-  }
 }
 
 // Waits up to `ms` for remove-ads ownership (the store confirms a purchase a
@@ -2352,7 +2305,7 @@ function showWinScreen(r) {
     liveryBtn.style.display = 'none';
   }
 
-  renderWinOffers();
+  updateWinNoAds();
 
   $('win-daily-btn').textContent = r.daily ? 'Normal run' : `📅 Daily: ${dailyFor().name}`;
   $('win-board').style.display = r.daily ? 'none' : '';
@@ -2571,11 +2524,11 @@ window.addEventListener('load', () => {
   if (import.meta.env?.DEV) { window.__game = game; window.__input = Input; } // eslint-disable-line no-underscore-dangle
   if (import.meta.env?.DEV) {
     // Screenshot hooks for Bundle 6: stub a localized price, open the pre-ad
-    // screen, and force the win-screen offers on the web.
+    // screen, and force the win-screen remove-ads link on the web.
     window.__monet = { // eslint-disable-line no-underscore-dangle
       setPrice: (price) => __setDevPrice(REMOVE_ADS, price),
       preAd: (rect = null) => showPreAdScreen(rect),
-      forceOffers: (on = true) => { devForceOffers = on; renderWinOffers(); },
+      forceOffers: (on = true) => { devForceOffers = on; updateWinNoAds(); },
     };
   }
   // Re-skin when the player equips something, or when ownership changes (a
@@ -2618,8 +2571,7 @@ window.addEventListener('load', () => {
   document.getElementById('win-daily-btn').addEventListener('click', (e) => {
     leaveWinScreen(() => game.setDaily(!game.daily), e.currentTarget);
   });
-  // Optional win-screen offers (rewarded livery of the day, remove ads).
-  document.getElementById('win-reward-btn').addEventListener('click', watchAdForLivery);
+  // Optional in-context remove-ads link on the win screen.
   document.getElementById('win-noads-btn').addEventListener('click', buyRemoveAdsFromWin);
   // A livery just unlocked by a medal: open the Hangar on it. Back returns here.
   document.getElementById('win-livery-btn').addEventListener('click', () => {

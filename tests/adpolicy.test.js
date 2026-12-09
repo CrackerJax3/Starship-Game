@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  interstitialAllowed, rewardedGapOk, removeAdsLabel, liveryOfTheDay, trialActive, shouldOfferLivery,
+  interstitialAllowed, rewardedGapOk, removeAdsLabel,
   INTERSTITIAL_MIN_GAP_MS, REWARDED_MIN_GAP_MS,
 } from '../adpolicy.js';
 
@@ -54,43 +54,4 @@ test('remove-ads label uses the store price verbatim, or none', () => {
   assert.equal(removeAdsLabel(''), 'Remove ads');
   assert.equal(removeAdsLabel('  '), 'Remove ads');
   assert.doesNotMatch(removeAdsLabel(undefined), /\$/);
-});
-
-const VARIANTS = [
-  { id: 'a_default', slot: 'a' },
-  { id: 'a_gold', slot: 'a', product: 'skin_a_gold' },
-  { id: 'a_medal', slot: 'a', medal: 'gold' },
-  { id: 'b_neon', slot: 'b', product: 'skin_b_neon' },
-];
-
-test('livery of the day: deterministic, store liveries only', () => {
-  const d = liveryOfTheDay(VARIANTS, '2026-12-08');
-  assert.ok(d.product);
-  assert.equal(liveryOfTheDay(VARIANTS, '2026-12-08'), d);
-  const seen = new Set();
-  for (let i = 1; i <= 28; i += 1) seen.add(liveryOfTheDay(VARIANTS, `2026-02-${String(i).padStart(2, '0')}`).id);
-  assert.ok(!seen.has('a_medal') && !seen.has('a_default'));
-  assert.equal(seen.size, 2); // both store liveries come up over a month
-  assert.equal(liveryOfTheDay([], '2026-12-08'), null);
-  assert.equal(liveryOfTheDay(VARIANTS, ''), null);
-});
-
-test('livery trial lasts only for its day', () => {
-  const t = { id: 'a_gold', day: '2026-12-08' };
-  assert.equal(trialActive(t, 'a_gold', '2026-12-08'), true);
-  assert.equal(trialActive(t, 'a_gold', '2026-12-09'), false);
-  assert.equal(trialActive(t, 'b_neon', '2026-12-08'), false);
-  assert.equal(trialActive(null, 'a_gold', '2026-12-08'), false);
-});
-
-test('livery offer needs a loaded video, the gap, and a locked livery', () => {
-  const base = {
-    livery: VARIANTS[1], unlocked: false, rewardReady: true, msSinceLastAd: REWARDED_MIN_GAP_MS, adsRemoved: false,
-  };
-  assert.equal(shouldOfferLivery(base), true);
-  assert.equal(shouldOfferLivery({ ...base, unlocked: true }), false);
-  assert.equal(shouldOfferLivery({ ...base, rewardReady: false }), false);
-  assert.equal(shouldOfferLivery({ ...base, msSinceLastAd: 10 }), false);
-  assert.equal(shouldOfferLivery({ ...base, adsRemoved: true }), false);
-  assert.equal(shouldOfferLivery({ ...base, livery: null }), false);
 });

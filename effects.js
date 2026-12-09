@@ -618,8 +618,21 @@ export class Clouds {
   }
 }
 
+// Sun visibility: full in the lower atmosphere, fades out between world
+// y -9000 and -15000 (HUD 45–75 km, where the stars and Earth come in), gone
+// in vacuum.
+export const SUN_FADE_START_Y = -9000;
+export const SUN_GONE_Y = -15000;
+export function sunAlpha(shipY) {
+  const k = (shipY - SUN_GONE_Y) / (SUN_FADE_START_Y - SUN_GONE_Y);
+  const t = Math.max(0, Math.min(1, Number.isFinite(k) ? k : 1));
+  return t * t * (3 - 2 * t); // smoothstep
+}
+
 // --- Sun with a soft additive glow, right of centre, clear of the HUD.
 export function renderSun(ctx, img, W, H, shipY) {
+  const fade = sunAlpha(shipY);
+  if (fade <= 0) return;
   const size = Math.max(54, Math.min(90, Math.min(W, H) * 0.13));
   const x = W * 0.84;
   const y = H * 0.47 + Math.min(60, Math.max(0, -shipY / 400));
@@ -627,12 +640,12 @@ export function renderSun(ctx, img, W, H, shipY) {
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
   const gs = size * (3.2 + 1.5 * air);
-  ctx.globalAlpha = 0.5 + 0.4 * air;
+  ctx.globalAlpha = (0.5 + 0.4 * air) * fade;
   ctx.drawImage(sprite('sunGlow'), x - gs / 2, y - gs / 2, gs, gs);
   ctx.restore();
   if (img && img.complete && img.naturalWidth) {
     ctx.save();
-    ctx.globalAlpha = 0.95;
+    ctx.globalAlpha = 0.95 * fade;
     ctx.drawImage(img, x - size / 2, y - size / 2, size, size);
     ctx.restore();
   }
