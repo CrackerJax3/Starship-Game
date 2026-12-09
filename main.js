@@ -1,20 +1,78 @@
 import Scene from './scenes.js';
 import GameObject from './gameobject.js';
-import Particle from './particle.js';
-import Ship from './ship.js';
-import { submitScore, getTopScores } from './leaderboard.js';
-import { initAdMob, showInterstitialAd, showRewardedAd } from './admob.js';
+import Ship, { setPhysicsMods } from './ship.js';
+import {
+  submitScore, getTopScores, submitGhost, fetchGhost, getBoard, withFlights,
+} from './leaderboard.js';
+import { rankSummary, compactRows } from './board.js';
+import {
+  medalFor, nextMedal, bestMedal, recordMedal, newlyUnlocked, MEDAL_INFO,
+} from './medals.js';
+import {
+  dailyFor, dailyBest, recordDaily, dayKey,
+} from './daily.js';
+import {
+  GhostRecorder, loadGhost, ghostPose, ghostCandidates, ghostsEnabled, setGhostsEnabled,
+  saveLocalGhost, localGhost, FLAG_FULL, FLAG_TOP, FLAG_BOTTOM,
+} from './ghost.js';
+import {
+  initAdMob, showInterstitialAd, showRewardedAd, recordWin, shouldShowInterstitial, shouldOfferRewarded,
+  adsActive, interstitialsThisSession,
+} from './admob.js';
+import { removeAdsLabel } from './adpolicy.js';
+import { track, setAnalyticsDefaults } from './analytics.js';
 import { Share } from '@capacitor/share';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { playSound, setThrust, stopAllSounds, stopAllExcept } from './sounds.js';
-import { initPurchases, purchaseRemoveAds, isAdsRemoved } from './inapppurchase.js';
+import { font, loadFonts } from './fonts.js';
+import { rankTarget, rankLine } from './rank.js';
+import {
+  Fx, StarField, Clouds, drawExhaust, plumeSize, airDensity, renderSun, renderSky,
+} from './effects.js';
+import { crashReason, tiltOff, CAPTURE_HALF_PX } from './crash.js';
+import { PadFx } from './launchfx.js';
+import { Plants } from './plants.js';
+import { knobCueAngle, chevronPoints } from './stick.js';
+import {
+  initPurchases, purchaseRemoveAds, isAdsRemoved, getPrice, ownedProducts, onOwnershipChange,
+  purchasesSupported, __setDevPrice,
+} from './inapppurchase.js';
+import { REMOVE_ADS } from './products.js';
+import {
+  initCosmetics, sprite, onCosmeticsChange, VARIANTS, isUnlocked,
+} from './cosmetics.js';
+import { initHangar, openHangar } from './hangar.js';
+import {
+  checkCallsign, displayCallsign, aliasFor, hideCallsign,
+} from './moderation.js';
 
 // PI_ON_180 is useful for converting degrees to radians,
 // which is the form of angle that computers generally use
 const PI_ON_180 = Math.PI / 180;
 // this is ground level, this is the point where the Starship collides and explodes
 const GROUND_LEVEL = 100;
+// Ground under the launch mount's legs: where the plume splashes and billows.
+const PAD_FLOOR_Y = GROUND_LEVEL + 215;
+// Top of the launch mount, just under the engines, and its leg spacing
+// (water deluge / steam, see launchfx.js).
+const PAD_DECK_Y = GROUND_LEVEL + 150;
+const PAD_LEG_X = 42;
+const LAUNCH_COUNTDOWN_MS = 5000; // first launch of a session (player-started)
+const QUICK_COUNTDOWN_MS = 2000; // retry after a full restart (starts by itself)
+const TUTORIAL_KEY = 'tutorialDone'; // first-run controls overlay finished
+const RING_TIP_KEY = 'ringTipShown'; // one-time "aim for the glowing ring" tip shown
+const CRASH_HOLD_MS = 900; // freeze-frame after a crash, with the reason, before resuming
+const GAME_NAME = 'Starship Launch Game 2';
+const WIN_SCREEN_DELAY_MS = 1400; // let the catch/landing moment play before the win screen
+let deathCount = 0; // crashes this session (self-destruct and restarts don't count)
+
+function readFlag(key) {
+  try { return localStorage.getItem(key) === '1'; } catch { return false; }
+}
+function setFlag(key) {
+  try { localStorage.setItem(key, '1'); } catch { /* ignore */ }
+}
 
 const canvas = document.createElement('canvas');
 const ctx = canvas.getContext('2d');
@@ -29,16 +87,28 @@ function overlayVisible() {
   return document.getElementById('overlay-name').style.display !== 'none'
     || document.getElementById('overlay-scoreboard').style.display !== 'none'
     || document.getElementById('overlay-pause').style.display !== 'none'
-    || document.getElementById('overlay-continue').style.display !== 'none';
+    || document.getElementById('overlay-hangar').style.display !== 'none'
+    || document.getElementById('overlay-preads').style.display !== 'none';
 }
 
 function vibrate(pattern) {
   if (navigator.vibrate) navigator.vibrate(pattern);
 }
 
+// Which control text to show: 'touch' (on-screen stick) or 'keyboard'.
+// Starts from the device type and follows whatever the player last used.
+// True after a key press (hides the on-screen stick until the pointer is used).
+let keyboardActive = false;
+let inputMode = (window.matchMedia?.('(pointer: coarse)').matches
+  || (navigator.maxTouchPoints > 0 && window.innerWidth < 768)) ? 'touch' : 'keyboard';
+window.addEventListener('touchstart', () => { inputMode = 'touch'; keyboardActive = false; }, { passive: true });
+window.addEventListener('mousedown', () => { keyboardActive = false; });
+
 // keydown event listener (we only need the code property of the event object)
 window.addEventListener('keydown', ({ code }) => {
   if (overlayVisible()) return;
+  inputMode = 'keyboard';
+  keyboardActive = true;
   Input[code] = true;
 });
 window.addEventListener('keyup', ({ code }) => {
@@ -139,20 +209,100 @@ function setPosition(e) {
   }
 }
 
-// Function to render the joystick
-function renderJoystick() {
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.3)'; // Joystick background with reduced opacity
+// --- On-screen stick ---
+// Hidden on menus, after a win, during the crash hold and cutscenes, and
+// while the keyboard is in use. When nobody is touching it, it shrinks to a
+// small faint ring (smaller still in space) so it doesn't cover the view.
+let stickVis = 0; // 0 hidden .. 1 shown (eased)
+let stickActive = 0; // 0 idle .. 1 being touched (eased)
+let stickLastT = 0;
+function joystickWanted(game) {
+  if (overlayVisible() || game.won || game.crashHold) return false;
+  if (keyboardActive && !Input.MouseDown) return false;
+  if (game.launched && !game.objective.controlShip) return false; // cutscenes
+  return true;
+}
+// Current drawn radius of the base (used by the flip hint too).
+function stickDrawRadius(game) {
+  const idle = game.ship.y < -15000 ? 0.5 : 0.62;
+  return joystickRadius * (idle + (1 - idle) * stickActive);
+}
+function renderJoystick(game, engineFiring) {
+  const now = performance.now();
+  const dt = Math.min(0.1, (now - (stickLastT || now)) / 1000);
+  stickLastT = now;
+  const show = joystickWanted(game);
+  stickVis += ((show ? 1 : 0) - stickVis) * Math.min(1, dt * 10);
+  const touching = show && Input.MouseDown;
+  stickActive += ((touching ? 1 : 0) - stickActive) * Math.min(1, dt * 14);
+  if (stickVis < 0.02) return;
+  const R = stickDrawRadius(game);
+  const cx = joystickCenter.x;
+  const cy = joystickCenter.y;
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.globalAlpha = stickVis * (0.7 + 0.3 * stickActive);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  // Base: faint dark fill + thin light ring over a thin dark ring, so it
+  // reads on bright sky, black space and the plume running underneath.
   ctx.beginPath();
-  ctx.arc(joystickCenter.x, joystickCenter.y, joystickRadius, 0, Math.PI * 2);
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(8, 14, 26, 0.16)';
   ctx.fill();
-
-  // Draw the joystick handle
-  const handleX = Input.x || joystickCenter.x;
-  const handleY = Input.y || joystickCenter.y;
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.5)'; // Joystick handle with reduced opacity
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.28)';
+  ctx.lineWidth = 3.5;
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  // thrust tick at the top of the ring
+  const tick = chevronPoints(cx, cy - R * 0.8, -Math.PI / 2, Math.max(6, R * 0.13));
+  const strokePath = (pts, dark, light, w) => {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.strokeStyle = dark;
+    ctx.lineWidth = w + 2;
+    ctx.stroke();
+    ctx.strokeStyle = light;
+    ctx.lineWidth = w;
+    ctx.stroke();
+  };
+  strokePath(tick, 'rgba(0, 0, 0, 0.25)', 'rgba(255, 255, 255, 0.55)', 1.5);
+  // Knob: offset scaled with the drawn size so it stays inside the base
+  let tx = cx;
+  let ty = cy;
+  if (touching && Input.x !== undefined) {
+    const k = R / joystickRadius;
+    tx = cx + (Input.x - cx) * k;
+    ty = cy + (Input.y - cy) * k;
+  }
+  const tr = R * 0.42;
+  if (engineFiring) {
+    // firing cue: a soft warm halo ring just outside the knob
+    ctx.beginPath();
+    ctx.arc(tx, ty, tr + 4, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255, 196, 140, 0.28)';
+    ctx.lineWidth = 6;
+    ctx.stroke();
+  }
   ctx.beginPath();
-  ctx.arc(handleX, handleY, joystickRadius / 2, 0, Math.PI * 2);
+  ctx.arc(tx, ty, tr, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(14, 22, 38, 0.32)'; // dark backing under the frosted face
   ctx.fill();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.32)';
+  ctx.lineWidth = 3.5;
+  ctx.stroke();
+  ctx.strokeStyle = engineFiring ? 'rgba(255, 226, 190, 0.95)' : 'rgba(255, 255, 255, 0.85)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  // direction cue on the knob
+  const cue = knobCueAngle(tx - cx, ty - cy, R);
+  strokePath(chevronPoints(tx, ty, cue, tr * 0.5), 'rgba(0, 0, 0, 0.3)', 'rgba(255, 255, 255, 0.92)', 2);
+  ctx.restore();
 }
 
 // Add event listeners for mouse and touch events
@@ -201,10 +351,194 @@ const Images = {
   launchpad: img('./images/Launchpad.png'),
   tower: img('./StarshipSprites/Tower.png'),
   chopsticks: img('./StarshipSprites/Chopsticks.png'),
-  ground: img('./images/Ground.png'),
+  ground: img('./images/Ground-bare.png'), // tufts stripped; plants.js draws the vegetation
   earth: img('./images/Earth1.png'),
   arrow_white: img('./images/Arrow White.png'),
+  clouds: [
+    img('./StarshipSprites/cloud1.png'),
+    img('./StarshipSprites/cloud2.png'),
+    img('./StarshipSprites/cloud3.png'),
+    img('./StarshipSprites/3clouds.png'),
+  ],
 };
+
+// Equipped cosmetics are built from these base sprites (see cosmetics.js).
+initCosmetics({
+  ship: Images.ship,
+  shipTop: Images.shipTop,
+  shipBottom: Images.shipBottom,
+  starlink: Images.starlink,
+});
+
+// A name that is safe to submit: a callsign saved before moderation existed
+// (or edited in storage) goes up as its neutral alias instead.
+function submittableName(name) {
+  return checkCallsign(name).ok ? name : aliasFor(name);
+}
+
+// Split text into lines that fit maxWidth with the current ctx.font.
+function wrapText(text, maxWidth) {
+  const lines = [];
+  let line = '';
+  text.split(' ').forEach((word) => {
+    const test = line ? `${line} ${word}` : word;
+    if (line && ctx.measureText(test).width > maxWidth) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = test;
+    }
+  });
+  if (line) lines.push(line);
+  return lines;
+}
+
+// --- HUD text helpers ---
+// Scale from the shorter screen side (portrait phones aren't shrunk to 0.5
+// any more) and never below 1.0, so body text is >= 14 CSS px on a 360px
+// phone. `min` is a hard floor in CSS px.
+function hudScale() {
+  return Math.max(1, Math.min(1.6, Math.min(window.innerWidth, window.innerHeight) / 700));
+}
+function hudPx(base, min = 14) {
+  return Math.max(min, Math.round(base * hudScale()));
+}
+// Dark halo behind HUD text so it reads over white sky and the Earth.
+function hudShadow() {
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 1;
+}
+// Translucent dark pill behind a block of HUD text.
+function drawPill(x, y, w, h, alpha = 0.45) {
+  ctx.save();
+  ctx.shadowColor = 'transparent';
+  ctx.fillStyle = `rgba(5, 12, 28, ${alpha})`;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, Math.min(12, h / 2));
+  else ctx.rect(x, y, w, h);
+  ctx.fill();
+  ctx.restore();
+}
+// Pop in (first 250ms), then a gentle pulse.
+function alertPulse(ageMs) {
+  if (ageMs < 250) return 1.25 - 0.25 * (ageMs / 250);
+  return 1 + 0.05 * Math.sin(((ageMs - 250) / 1000) * Math.PI * 2 * 1.6);
+}
+// Height of the pill drawAlert() would draw for these lines.
+// Pixel size from a canvas font string ("bold 26px 'Rajdhani', ...").
+function fontPx(f) {
+  const m = /(\d+(?:\.\d+)?)px/.exec(f);
+  return m ? parseFloat(m[1]) : 16;
+}
+function alertHeight(lines) {
+  return lines.map(([, f]) => Math.round(fontPx(f) * 1.3)).reduce((a, b) => a + b, 0) + 14;
+}
+// Centered alert: lines = [[text, font, fillStyle], ...] on one pill, scaled
+// around its centre by `scale`.
+function drawAlert(lines, cx, cy, scale, alpha) {
+  const sizes = lines.map(([, f]) => fontPx(f));
+  const lineHs = sizes.map((s) => Math.round(s * 1.3));
+  const maxW = window.innerWidth - 24;
+  const widths = lines.map(([text, f]) => { ctx.font = f; return Math.min(maxW, ctx.measureText(text).width); });
+  const w = Math.max(...widths) + 32;
+  const h = lineHs.reduce((a, b) => a + b, 0) + 14;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(scale, scale);
+  drawPill(-w / 2, -h / 2, w, h, 0.55 * alpha);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  let y = -h / 2 + 7;
+  lines.forEach(([text, f, fill], i) => {
+    ctx.font = f;
+    ctx.fillStyle = fill;
+    ctx.fillText(text, 0, y + lineHs[i] / 2, maxW);
+    y += lineHs[i];
+  });
+  ctx.restore();
+}
+
+// Starlink satellite, drawn 3x with a short trail and a periodic glint.
+// Used as the render method of the deploy GameObjects (`this` = satellite).
+function renderStarlink(_ctx, Camera) {
+  const { image } = this;
+  if (!image || !image.width) return;
+  const x = this.x + Camera.x;
+  const y = this.y + Camera.y;
+  const w = image.width * 3;
+  const h = image.height * 3;
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const speed = Math.hypot(this.velocity.x, this.velocity.y);
+  if (speed > 1) {
+    const len = Math.min(70, 20 + speed * 0.6);
+    const tx = x - (this.velocity.x / speed) * len;
+    const ty = y - (this.velocity.y / speed) * len;
+    const g = ctx.createLinearGradient(x, y, tx, ty);
+    g.addColorStop(0, 'rgba(190, 230, 255, 0.55)');
+    g.addColorStop(1, 'rgba(190, 230, 255, 0)');
+    ctx.strokeStyle = g;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(tx, ty);
+    ctx.stroke();
+  }
+  ctx.translate(x, y);
+  ctx.rotate(this.rotation * PI_ON_180);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(image, -w / 2, -h / 2, w, h);
+  ctx.imageSmoothingEnabled = true;
+  const phase = ((performance.now() / 1300) + this.id * 0.37) % 1;
+  if (phase < 0.18) {
+    const a = Math.sin((phase / 0.18) * Math.PI);
+    const s = 9 * a;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.9 * a})`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.3 - s, 0);
+    ctx.lineTo(w * 0.3 + s, 0);
+    ctx.moveTo(w * 0.3, -s);
+    ctx.lineTo(w * 0.3, s);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// --- Checkpoint resume toast ---
+// Not a modal: the game keeps running underneath. The optional ad button is
+// small and expires on its own.
+let crashToastTimer = null;
+let crashToastOnExpire = null;
+function hideCrashToast() {
+  if (crashToastTimer) { clearTimeout(crashToastTimer); crashToastTimer = null; }
+  const el = document.getElementById('crash-toast');
+  if (el) el.style.display = 'none';
+  crashToastOnExpire = null;
+}
+function showCrashToast(text, tip, offerAd, onExpire) {
+  const el = document.getElementById('crash-toast');
+  if (!el) return;
+  hideCrashToast();
+  document.getElementById('crash-toast-text').textContent = text;
+  const tipEl = document.getElementById('crash-toast-tip');
+  tipEl.textContent = tip;
+  tipEl.style.display = tip ? 'block' : 'none';
+  document.getElementById('crash-ad-btn').style.display = offerAd ? 'inline-block' : 'none';
+  el.style.display = 'flex';
+  crashToastOnExpire = onExpire;
+  let ms = 2500;
+  if (tip) ms = 4500;
+  if (offerAd) ms = 6000;
+  crashToastTimer = setTimeout(() => {
+    const cb = crashToastOnExpire;
+    hideCrashToast();
+    cb?.();
+  }, ms);
+}
 
 class Game {
   constructor() {
@@ -227,11 +561,39 @@ class Game {
     this.penaltyWaivers = isAdsRemoved() ? 3 : 0; // waivers granted to ad-free players per game
     this.checkpointTextTimer = 0; // how long to show checkpoint text (ms)
     this.checkpointText = ''; // message shown when a checkpoint is reached
+    this.checkpointSub = ''; // smaller second line under it
     this.descentAlerts = { 40: false, 30: false, 20: false }; // altitude descent warnings (km)
     this.invertPromptTimer = 0; // how long to show the invert prompt (ms)
     this.confetti = []; // world-record confetti pieces
-    this.particles = []; // array to store all particles created
-    this.stars = []; // WIP
+    this.recorder = new GhostRecorder(); // records this run for others to race
+    this.ghost = null; // the ghost being raced (see ghost.js)
+    this.ghostRequest = 0; // guards against out-of-order ghost loads
+    this.splitText = ''; // "-1.20s vs NAME" shown under checkpoint text
+    this.particles = []; // legacy particle list (no longer filled)
+    this.fx = new Fx(); // exhaust smoke, explosions, dust (see effects.js)
+    // water deluge in the countdown, steam at ignition (see launchfx.js)
+    this.padFx = new PadFx({
+      padX: 0, deckY: PAD_DECK_Y, floorY: PAD_FLOOR_Y, legX: PAD_LEG_X,
+    });
+    this.padBillow = 0;
+    this.starField = new StarField();
+    this.clouds = new Clouds(Images.clouds);
+    this.crashHold = null; // { until, reason, ... } freeze-frame after a crash
+    this.engineFiring = false;
+    this.throttles = new Map(); // ship -> eased flame throttle 0..1
+    this.starlinksDeployed = 0; // shown as "N/10 satellites deployed"
+    this.deployToken = 0; // invalidates pending Starlink timers on reset
+    this.hudBottom = 0; // bottom of the top HUD last frame (stars fade above it)
+    this.catchFlash = null; // green ring burst where a vehicle was just caught
+    this.catchCam = null; // { target, until }: camera lingers on a caught booster
+    // First-run controls tutorial (null once finished). Survives restarts.
+    this.tutorial = readFlag(TUTORIAL_KEY) ? null : {
+      step: 1, visible: true, stepMs: 0, thrustMs: 0, turnMs: 0,
+    };
+    this.adOffer = null; // pending "Watch ad to remove +1s" offer
+    // Daily challenge ({ day, id, name, desc, mods } from daily.js) or null for
+    // normal runs. Survives restarts; changed only via setDaily().
+    this.daily = null;
     // object to store info on the current objective
     this.objective = {
       name: 'space', // the current objectives name
@@ -252,6 +614,13 @@ class Game {
     this.scene = new Scene();
     const ground = new GameObject(0, 220, 0, Images.ground);
     this.scene.add(ground);
+    // coastal vegetation on the ground strip (behind the pad, tower and ship)
+    this.plants = new Plants({
+      dpr: () => dpr,
+      gust: () => this.padBillow,
+      keepOut: () => ({ x: joystickCenter.x, y: joystickCenter.y, r: joystickRadius * 1.3 + 8 }),
+    });
+    this.scene.add(this.plants);
     const launchpad = new GameObject(0, 300, 0, Images.launchpad);
     this.scene.add(launchpad);
     const tower = new GameObject(0, 40, 0, Images.tower);
@@ -267,47 +636,28 @@ class Game {
     this.objective.controlShip = this.ship;
     this.scene.add(this.ship);
     this.ship.addEventListener('update', this.ship.updateControl);
+    this.applyCosmetics();
     this.loadLeaderboard();
   }
 
-  // a function to create an explosion effect with particles
-  // takes in the x and y coordinates of the explosion, how far the particles should spread, and how many particles should be created
-  explosion(x, y, spread, count) {
+  // Swap in the equipped skins. Purely visual; safe to call mid-flight.
+  applyCosmetics() {
+    this.shipFull.image = sprite('ship') || Images.ship;
+    this.shipTop.image = sprite('shipTop') || Images.shipTop;
+    this.shipBottom.image = sprite('shipBottom') || Images.shipBottom;
+  }
+
+  // Crash effects at the ship: flash, shockwave, fireball, debris cut from
+  // its sprite, smoke column (in air) and a camera shake spike.
+  explosion(ship) {
     vibrate([300]);
     stopAllExcept('explosion');
     playSound('explosion');
-    const game = this;
-    const fifth = count / 5; // a fifth of the particles to be created
-    const fourFifths = 4 * fifth; // four fifths of the particles created
-    // four fifths of the particles
-    for (let i = 0; i < fourFifths; i += 1) {
-      // create a particle at the x and y coordinates plus a random offset based on half the spread, with a velocity of 100 and a color of rgb(255,165,0) (orange)
-      const particle = new Particle(x + Math.random() * spread - spread / 2, y + Math.random() * spread - spread / 2, Math.random() * 360, 100, [255, 165, 0]);
-      particle.start_time = performance.now();
-      // add an update event listener to the particle (called each frame)
-      particle.addEventListener('update', function update(deltaTime) {
-        // slowly fade out the particles
-        particle.colour[3] -= deltaTime * 1;
-        // if the time elapsed between the particle being created and now is greater than 1 second (1000 milliseconds)
-        if (performance.now() - particle.start_time > 1000) {
-          // remove the particle from the array of particles
-          game.particles.splice(game.particles.indexOf(this), 1);
-        }
-      });
-      game.particles.push(particle);
-    }
-    // a fifth of the particles
-    for (let i = 0; i < fifth; i += 1) {
-      const particle = new Particle(x + Math.random() * spread * 2 - spread, y + Math.random() * spread * 2 - spread, Math.random() * 360, 100, [255, 0, 0]);
-      particle.start_time = performance.now();
-      particle.addEventListener('update', function update(deltaTime) {
-        particle.colour[3] -= deltaTime * 1;
-        if (performance.now() - particle.start_time > 1000) {
-          game.particles.splice(game.particles.indexOf(this), 1);
-        }
-      });
-      game.particles.push(particle);
-    }
+    this.throttles.set(ship, 0);
+    this.fx.explode(ship.x, ship.y, ship.image, ship.rotation, {
+      groundY: GROUND_LEVEL + 160,
+      air: airDensity(ship.y),
+    });
   }
 
   // a function to reset all variables easily (many variables are defined below but still accessible because of hoisting)
@@ -344,9 +694,23 @@ class Game {
     this.penaltyWaivers = isAdsRemoved() ? 3 : 0;
     this.checkpointTextTimer = 0;
     this.checkpointText = '';
+    this.checkpointSub = '';
     this.descentAlerts = { 40: false, 30: false, 20: false };
     this.invertPromptTimer = 0;
     this.confetti = [];
+    this.recorder.reset();
+    this.splitText = '';
+    this.adOffer = null;
+    this.crashHold = null;
+    this.catchFlash = null;
+    this.catchCam = null;
+    this.fx.clear();
+    this.padFx.reset();
+    this.padBillow = 0;
+    this.starlinksDeployed = 0;
+    this.deployToken += 1;
+    this.throttles.clear();
+    hideCrashToast();
     // reset the default objective
     this.objective.name = 'space';
     this.objective.text = 'Get to orbit!';
@@ -424,6 +788,8 @@ class Game {
     this.scene.add(this.ship);
     // Reset Starlink deployment so it runs again from this checkpoint
     this.starlinksReleased = false;
+    this.starlinksDeployed = 0;
+    this.deployToken += 1;
     this.objective.name = 'Starlink satellites';
     this.objective.text = 'Deploying Starlink satellites...';
     this.objective.type = 'interact';
@@ -437,66 +803,270 @@ class Game {
     this.missionStartTime = performance.now() - this.checkpointTime;
   }
 
-  // Called by ship.js after the explosion delay (ship already removed from scene)
-  onCrash() {
+  // Called by ship.js when the ship crashes or self-destructs (ship already
+  // removed from the scene). The explosion plays out in a short freeze-frame
+  // with a one-line reason; then finishCrash() resumes from the checkpoint
+  // (+1s) or restarts. Progress is never held behind an ad.
+  onCrash(ship, { selfDestruct = false } = {}) {
+    if (this.crashHold) return;
     this.objective.controlShip = null; // prevent engineFiring from re-triggering thrust sound this frame
-    window._deathCount = (window._deathCount || 0) + 1;
+    setThrust(false);
+    if (!selfDestruct) deathCount += 1;
+    track('run_crash', {
+      death_count: deathCount,
+      objective: String(this.objective.name).slice(0, 40),
+      mission_ms: Math.round(this.missionTime),
+      self_destruct: Number(selfDestruct),
+    });
+    const reason = crashReason({
+      selfDestruct,
+      phase: this.objective.name,
+      target: { x: this.objective.x, y: this.objective.y },
+      ship: { x: ship.x, y: ship.y, rotation: ship.rotation },
+    });
+    this.crashHold = {
+      at: performance.now(),
+      until: performance.now() + CRASH_HOLD_MS,
+      reason,
+      selfDestruct,
+      inLanding: this.objective.name === 'landing pad',
+      hasCheckpoint: this.checkpointBoosterLanded || this.checkpointInSpace,
+    };
+  }
 
-    if (isAdsRemoved()) {
-      // Ad-free users: no overlay, waivers consumed automatically in doReset()
-      this.doReset();
-      return;
-    }
+  finishCrash() {
+    const { selfDestruct, inLanding } = this.crashHold;
+    this.crashHold = null;
+    const { resumed, penalty } = this.doReset();
+    if (!resumed) return;
 
-    // Every other failure (2nd, 4th, 6th…): prompt user to watch ad
-    if (window._deathCount % 2 === 0) {
-      const continueOverlay = document.getElementById('overlay-continue');
-      if (continueOverlay) continueOverlay.style.display = 'flex';
-      window._continueWatchAd = () => {
-        if (continueOverlay) continueOverlay.style.display = 'none';
-        adPlaying = true;
-        const adOverlay = document.getElementById('overlay-ad-loading');
-        if (adOverlay) adOverlay.style.display = 'flex';
-        const finishAd = (earned) => {
-          if (adOverlay) adOverlay.style.display = 'none';
-          adPlaying = false;
-          previousFrame = 0;
-          this.doReset(earned === true); // no penalty if reward was earned
-          window._openPauseMenu?.();
-        };
-        showRewardedAd().then(finishAd).catch(() => finishAd(false));
-      };
-      window._continueRestart = () => {
-        if (continueOverlay) continueOverlay.style.display = 'none';
-        this.reset();
-      };
-    } else {
-      this.doReset();
+    let tip = '';
+    if (!selfDestruct && inLanding && !readFlag(RING_TIP_KEY)) {
+      setFlag(RING_TIP_KEY);
+      tip = 'Tip: aim for the glowing ring';
     }
+    // Optional: waive this crash's +1s by watching a rewarded video. Only when
+    // a penalty was actually added and a video is already loaded (capped in admob.js).
+    const offerAd = penalty && !selfDestruct && shouldOfferRewarded(deathCount);
+    this.adOffer = offerAd ? { at: performance.now() } : null;
+    if (offerAd) track('ad_rewarded_offered', { death_count: deathCount });
+    showCrashToast(
+      penalty ? 'Resumed at checkpoint · +1s' : 'Resumed at checkpoint · penalty waived',
+      tip,
+      offerAd,
+      () => {
+        if (this.adOffer) track('ad_rewarded_declined');
+        this.adOffer = null;
+      },
+    );
   }
 
   // Resolves the correct reset based on checkpoint state.
   // Automatically consumes a penalty waiver if the player has one.
+  // Returns { resumed: whether a checkpoint was used, penalty: whether +1s was added }.
   doReset(noPenalty = false) {
-    if (!noPenalty && this.penaltyWaivers > 0) {
-      this.penaltyWaivers--;
-      noPenalty = true;
+    if (!this.checkpointBoosterLanded && !this.checkpointInSpace) {
+      this.restartRun('crash');
+      return { resumed: false, penalty: false };
+    }
+    let waived = noPenalty;
+    if (!waived && this.penaltyWaivers > 0) {
+      this.penaltyWaivers -= 1;
+      waived = true;
     }
     if (this.checkpointBoosterLanded) {
-      this.resetToCheckpoint(noPenalty);
-    } else if (this.checkpointInSpace) {
-      this.resetToSpaceCheckpoint(noPenalty);
+      this.resetToCheckpoint(waived);
     } else {
-      this.reset();
+      this.resetToSpaceCheckpoint(waived);
+    }
+    return { resumed: true, penalty: !waived };
+  }
+
+  // Full restart that skips "press to start" and launches after a short countdown.
+  restartRun(source) {
+    // A daily run that rolls past midnight UTC picks up the new day's modifier.
+    if (this.daily && this.daily.day !== dayKey()) this.setDailyMods(dailyFor());
+    this.reset();
+    this.started = true;
+    this.launchTime = performance.now() + QUICK_COUNTDOWN_MS;
+    track('run_restart', { source });
+  }
+
+  // "Watch ad to remove +1s": the game is frozen while the video plays and the
+  // run continues straight afterwards (no menu in between).
+  async watchAdToRemovePenalty() {
+    if (!this.adOffer) return;
+    this.adOffer = null;
+    hideCrashToast();
+    track('ad_rewarded_accepted');
+    touchMouseReleased();
+    setThrust(false);
+    adPlaying = true;
+    const pausedAt = performance.now();
+    const adOverlay = document.getElementById('overlay-ad-loading');
+    if (adOverlay) adOverlay.style.display = 'flex';
+    let earned = false;
+    try { earned = (await showRewardedAd()) === true; } catch { earned = false; }
+    if (adOverlay) adOverlay.style.display = 'none';
+    // Don't count the time spent watching the ad toward the mission clock.
+    if (this.launched && this.missionStartTime !== null) this.missionStartTime += performance.now() - pausedAt;
+    adPlaying = false;
+    previousFrame = 0;
+    if (earned && this.penaltyMs >= 1000) {
+      this.penaltyMs -= 1000;
+      showToast('+1s penalty removed');
     }
   }
 
+  // Advance the first-run tutorial: 1) thrust, 2) steer, 3) land (shown when
+  // the landing phase starts). Marked done after step 3 or on a win.
+  updateTutorial(deltaTime, engineFiring) {
+    const t = this.tutorial;
+    if (!t) return;
+    const ms = deltaTime * 1000;
+    t.stepMs += ms;
+    const next = (step, visible) => { t.step = step; t.visible = visible; t.stepMs = 0; };
+    if (this.won) { this.finishTutorial(); return; }
+    if (t.step === 1) {
+      if (this.launched && engineFiring) t.thrustMs += ms;
+      if (t.thrustMs >= 1500) next(2, true);
+    } else if (t.step === 2) {
+      const ja = this.input.joystickAngle;
+      const keyTurn = this.input.KeyA || this.input.KeyD || this.input.ArrowLeft || this.input.ArrowRight;
+      const stickTurn = ja !== null && ja !== undefined && Math.abs(((ja + 90 + 540) % 360) - 180) > 25;
+      if (this.objective.controlShip && (keyTurn || stickTurn)) t.turnMs += ms;
+      const ascending = this.objective.name === 'space' || this.objective.name === 'correct position';
+      if ((t.turnMs >= 1500 && t.stepMs >= 4000) || t.stepMs >= 15000 || !ascending) next(3, false);
+    } else if (t.step === 3) {
+      if (!t.visible && this.objective.name === 'landing pad' && this.objective.controlShip) next(3, true);
+      if (t.visible && t.stepMs >= 8000) this.finishTutorial();
+    }
+  }
+
+  finishTutorial() {
+    if (!this.tutorial) return;
+    this.tutorial = null;
+    setFlag(TUTORIAL_KEY);
+    track('tutorial_complete');
+  }
+
+  setDailyMods(daily) {
+    this.daily = daily;
+    setPhysicsMods(daily ? daily.mods : null);
+  }
+
+  // Enter/leave the daily challenge; starts a fresh run either way. Daily runs
+  // use modified physics, so they never race (or record) leaderboard ghosts
+  // and never submit to the global board (see handleWin).
+  setDaily(on) {
+    this.setDailyMods(on ? dailyFor() : null);
+    this.ghostRequest += 1; // drop any ghost load still in flight
+    this.ghost = null;
+    this.pendingGhost = null;
+    this.splitText = '';
+    track(on ? 'daily_start' : 'daily_leave', on ? { modifier: this.daily.id } : {});
+    this.restartRun(on ? 'daily' : 'leave_daily'); // reset() reloads the ghost for normal runs
+    if (on) showToast(`Daily challenge: ${this.daily.name} · local best only`, 3500);
+  }
+
   loadLeaderboard() {
-    getTopScores(10).then((scores) => { this.topScores = scores; });
+    getTopScores(10).then((scores) => {
+      this.topScores = scores;
+      this.loadGhost();
+    });
+  }
+
+  // Pick the ghost to race: the player one place ahead (see ghostCandidates),
+  // falling back to the player's own best run stored on this device.
+  async loadGhost() {
+    const request = ++this.ghostRequest;
+    if (!ghostsEnabled() || this.daily) { this.ghost = null; return; }
+    const playerName = localStorage.getItem('starshipPlayerName') || '';
+    let ghost = null;
+    for (const entry of ghostCandidates(this.topScores, playerName)) { // eslint-disable-line no-restricted-syntax
+      // Already racing this one: keep it.
+      if (this.ghost?.scoreId === entry.id) { ghost = this.ghost; break; }
+      // eslint-disable-next-line no-await-in-loop
+      ghost = loadGhost(await fetchGhost(entry.id), 'leaderboard');
+      if (request !== this.ghostRequest) return; // a newer load started
+      if (ghost) { ghost.scoreId = entry.id; break; }
+    }
+    if (!ghost) ghost = loadGhost(localGhost(), 'self');
+    if (ghost && ghost !== this.ghost) track('ghost_loaded', { source: ghost.source });
+    // Don't swap ghosts mid-flight; the new one applies from the next launch.
+    if (!this.launched || !this.ghost) this.ghost = ghost;
+    else this.pendingGhost = ghost;
+  }
+
+  // Record a checkpoint split and compare it with the ghost's.
+  recordSplit(stage) {
+    this.recorder.split(stage, this.missionTime);
+    const theirs = this.ghost?.splits?.[stage];
+    if (!ghostsEnabled() || !Number.isFinite(theirs)) { this.splitText = ''; return; }
+    const diff = (this.missionTime - theirs) / 1000;
+    const who = this.ghost.source === 'self' ? 'your best' : displayCallsign(this.ghost.name);
+    this.splitText = `${diff <= 0 ? '-' : '+'}${Math.abs(diff).toFixed(2)}s vs ${who}`;
+    this.splitAhead = diff <= 0;
+  }
+
+  // Draw the ghost (translucent, default livery) plus a name tag, or an edge
+  // marker when it is off-screen.
+  renderGhost() {
+    if (!this.ghost || !this.launched || !ghostsEnabled()) return;
+    const pose = ghostPose(this.ghost, this.missionTime);
+    if (!pose) return;
+    const parts = [];
+    /* eslint-disable no-bitwise */
+    if (pose.flags & FLAG_FULL) parts.push([pose.full, Images.ship]);
+    if (pose.flags & FLAG_TOP) parts.push([pose.top, Images.shipTop]);
+    if (pose.flags & FLAG_BOTTOM) parts.push([pose.bottom, Images.shipBottom]);
+    /* eslint-enable no-bitwise */
+    if (!parts.length) return;
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    parts.forEach(([p, image]) => {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.translate(p.x + this.Camera.x, p.y + this.Camera.y);
+      ctx.rotate(p.rotation * PI_ON_180);
+      ctx.drawImage(image, -image.width / 2, -image.height / 2);
+    });
+    ctx.restore();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Tag the ghost part nearest the vehicle the player is flying.
+    const dist = (p) => (p.x - this.ship.x) ** 2 + (p.y - this.ship.y) ** 2;
+    const anchor = parts.map(([p]) => p).sort((a, b) => dist(a) - dist(b))[0];
+    const label = this.ghost.source === 'self' ? 'Your best' : displayCallsign(this.ghost.name);
+    const sx = anchor.x + this.Camera.x;
+    const sy = anchor.y + this.Camera.y;
+    const m = 28;
+    ctx.font = font(15, 'bold');
+    ctx.textAlign = 'center';
+    if (sx >= 0 && sx <= window.innerWidth && sy >= 0 && sy <= window.innerHeight) {
+      ctx.fillStyle = 'rgba(160,235,255,0.75)';
+      ctx.fillText(label, sx, sy - 70);
+    } else {
+      const cx = Math.min(Math.max(sx, m), window.innerWidth - m);
+      const cy = Math.min(Math.max(sy, m + 40), window.innerHeight - m);
+      ctx.fillStyle = 'rgba(160,235,255,0.6)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillText(label, cx, cy + (cy > window.innerHeight / 2 ? -10 : 18));
+    }
   }
 
   Update(deltaTime) {
     const game = this;
+    this.fx.update(deltaTime);
+    this.padFx.update(deltaTime, { deluge: this.started && !this.launched, billow: this.padBillow });
+    // Crash freeze-frame: the world holds still (clock included) while the
+    // explosion plays, then the normal resume/restart flow runs.
+    if (this.crashHold) {
+      if (performance.now() >= this.crashHold.until) this.finishCrash();
+      this.updateCamera();
+      return;
+    }
     if (this.checkpointTextTimer > 0) {
       this.checkpointTextTimer -= deltaTime * 1000;
     }
@@ -505,6 +1075,9 @@ class Game {
         if (!this.launched) {
           this.launched = true;
           this.missionStartTime = performance.now();
+          if (this.pendingGhost) { this.ghost = this.pendingGhost; this.pendingGhost = null; }
+          track('run_start');
+          this.padFx.ignite(); // the deluge water flashes to steam
           // move and rotate the ship slightly
           //this.ship.x = -20;
           this.ship.rotation = -91;
@@ -558,9 +1131,11 @@ class Game {
         this.ship.velocity.x = this.ship.velocity.y = 100;
         this.ship.velocity.rotation = 0;
         if (!this.starlinksReleased) {
+          const token = this.deployToken;
           for (let i = 1; i <= 10; i += 1) {
-            const starlink = new GameObject(0, 0, 0, Images.starlink);
+            const starlink = new GameObject(0, 0, 0, sprite('starlink') || Images.starlink);
             starlink.id = i;
+            starlink.render = renderStarlink;
             starlink.addEventListener('update', function update(deltaTime2) {
               this.velocity.x += Math.cos(this.rotation * PI_ON_180) * 15 * deltaTime2;
               this.velocity.y += Math.sin(this.rotation * PI_ON_180) * 15 * deltaTime2;
@@ -578,14 +1153,19 @@ class Game {
                   game.ship.addEventListener('update', game.ship.updateControl);
                   // Checkpoint: Starlinks deployed, camera now on booster
                   game.checkpointInSpace = true;
+                  track('checkpoint', { stage: 'starlink_deployed', mission_ms: Math.round(game.missionTime) });
                   game.checkpointTime = game.missionTime;
+                  game.recordSplit('starlink_deployed');
                   game.checkpointText = 'Checkpoint saved!';
+                  game.checkpointSub = '';
                   game.checkpointTextTimer = 3000;
                   vibrate([50, 30, 50, 30, 150]);
                 }
               }
             });
             setTimeout(() => {
+              if (token !== game.deployToken) return; // run was reset meanwhile
+              game.starlinksDeployed = Math.max(game.starlinksDeployed, starlink.id);
               starlink.x = game.ship.x + Math.cos((game.ship.rotation) * PI_ON_180) * -5;
               starlink.y = game.ship.y + Math.sin((game.ship.rotation) * PI_ON_180) * -5;
               starlink.rotation = game.ship.rotation - 90;
@@ -608,9 +1188,19 @@ class Game {
             this.objective.x = 0;
             this.objective.y = -131;
             this.checkpointBoosterLanded = true;
+            track('checkpoint', { stage: 'booster_landed', mission_ms: Math.round(this.missionTime) });
             this.checkpointTime = this.missionTime;
-            this.checkpointText = 'Checkpoint saved! Booster landed.';
+            this.recordSplit('booster_landed');
+            this.checkpointText = 'BOOSTER CAUGHT';
+            this.checkpointSub = 'Checkpoint saved';
             this.checkpointTextTimer = 3000;
+            this.catchFlash = { x: this.objective.x, y: this.objective.y, at: performance.now() };
+            // Linger on the catch for a moment before following the Starship
+            // (it is in vacuum then, so it only drifts).
+            this.catchCam = { target: this.shipBottom, until: performance.now() + 1100 };
+            this.fx.dustPuff(this.shipBottom.x, this.shipBottom.y);
+            this.fx.dustPuff(this.shipBottom.x, GROUND_LEVEL + 160, 10);
+            this.fx.addShake(7);
             this.descentAlerts = { 40: false, 30: false, 20: false };
             this.invertPromptTimer = 0;
             vibrate([200, 100, 400]);
@@ -622,6 +1212,9 @@ class Game {
             this.objective.text = '';
             this.objective.controlShip = null;
             this.objective.type = 'animation';
+            this.catchFlash = { x: this.objective.x, y: this.objective.y, at: performance.now() };
+            this.fx.dustPuff(this.ship.x, this.ship.y);
+            this.fx.addShake(7);
           }
         }
       }
@@ -636,23 +1229,13 @@ class Game {
         }
       }
       setThrust(engineFiring);
-      if (engineFiring && this.particles.length < 100) {
-        const nozzleOffset = this.ship.image.width / 2;
-        for (let i = 0; i < 4; i += 1) {
-          const angleInRadians = (this.ship.rotation + 180) * PI_ON_180;
-          const particle = new Particle(this.ship.x + Math.cos(angleInRadians) * (nozzleOffset + Math.random() * 40 - 20), this.ship.y + Math.sin(angleInRadians) * (nozzleOffset + Math.ceil(Math.random() * 20)), this.ship.rotation + 180 + Math.random() * 30 - 15, 800, [140, 20, 252]);
-          particle.created_at = performance.now();
-          particle.addEventListener('update', function update() {
-            if (performance.now() - particle.created_at >= 100) {
-              game.particles.splice(game.particles.indexOf(this), 1);
-            }
-          });
-          this.particles.push(particle);
-        }
-      }
+      this.updateTutorial(deltaTime, engineFiring);
+      this.engineFiring = engineFiring;
+      this.updateExhaust(deltaTime, engineFiring);
       // update mission timer
       if (this.launched && !this.won) {
         this.missionTime = performance.now() - this.missionStartTime;
+        this.recorder.sample(this);
       }
       // descent altitude warnings (during landing phases only)
       if (this.objective.name === 'landing pad' && this.objective.controlShip && this.ship.velocity.y > 30) {
@@ -677,67 +1260,101 @@ class Game {
       }
       // handle win
       if (this.won) {
-        if (this.wonAt === null) {
-          this.wonAt = performance.now();
-          vibrate([100, 50, 100, 50, 600]);
-          stopAllSounds();
-          playSound('victory');
-          const finalTime = this.missionTime + this.penaltyMs;
-          if (this.bestTime === null || finalTime < this.bestTime) {
-            this.bestTime = finalTime;
-            localStorage.setItem('bestTime', this.bestTime);
-          }
-          const playerName = localStorage.getItem('starshipPlayerName') || 'Anonymous';
-          submitScore(playerName, finalTime).then(() => {
-            getTopScores(10).then((scores) => {
-              this.topScores = scores;
-              const isWR = scores.length > 0
-                && scores[0].name.toLowerCase() === playerName.toLowerCase()
-                && Math.round(scores[0].time) === Math.round(finalTime);
-              if (isWR) {
-                this.confetti = spawnConfetti();
-                vibrate([100, 50, 100, 50, 100, 50, 100, 50, 800]);
-                playSound('worldrecord');
-              }
-              showScoreboard(scores, finalTime, isWR);
-            });
-          });
-        }
+        if (this.wonAt === null) this.handleWin();
       }
     } else if (this.input.KeyW || this.input.ArrowUp || this.input.Space) {
       this.started = true;
-      this.launchTime = performance.now() + 5000;
+      this.launchTime = performance.now() + LAUNCH_COUNTDOWN_MS;
       this.launched = false;
     }
     for (let i = 0; i < this.particles.length; i += 1) {
       this.particles[i].update(deltaTime);
     }
-    // stars
-    if (this.ship.y < -15000) {
-      const starCount = (window.innerWidth * window.innerHeight) / 5000;
-      while (game.stars.length < starCount) {
-        const starY = game.ship.y + Math.random() * window.innerHeight - window.innerHeight / 2;
-        const star = new Particle(game.ship.x + Math.random() * window.innerWidth - window.innerWidth / 2, starY, Math.random() * 360, 0, [255, 255, 255, starY > -18000 ? 1 - (18000 + starY) / 3000 : 1]);
-        star.addEventListener('update', function update() {
-          if (Math.abs(game.ship.x - this.x) > window.innerWidth || Math.abs(game.ship.y - this.y) > window.innerHeight) {
-            game.stars.splice(game.stars.indexOf(this), 1);
-          }
-        });
-        this.stars.push(star);
-      }
-    } else {
-      this.stars.splice(0, this.stars.length);
-    }
-    for (let i = 0; i < this.stars.length; i += 1) {
-      this.stars[i].update(deltaTime);
-    }
     if (this.confetti.length > 0) updateConfetti(this.confetti, deltaTime);
+    this.updateCamera();
+  }
+
+  // A landing: save local bests and medal, submit normal runs to the global
+  // board (daily runs stay on this device), then show the win screen once the
+  // landing moment has played.
+  handleWin() {
+    this.wonAt = performance.now();
+    const { wonAt } = this;
+    vibrate([100, 50, 100, 50, 600]);
+    stopAllSounds();
+    playSound('victory');
+    const finalTime = this.missionTime + this.penaltyMs;
+    const racedGhost = this.ghost && ghostsEnabled() ? this.ghost : null;
+    track('run_win', {
+      final_ms: Math.round(finalTime),
+      penalty_ms: Math.round(this.penaltyMs),
+      death_count: deathCount,
+      ghost: racedGhost ? racedGhost.source : 'none',
+      ghost_beaten: racedGhost ? Number(finalTime < racedGhost.time) : 0,
+      daily: this.daily ? this.daily.id : 'none',
+    });
+    const playerName = submittableName(localStorage.getItem('starshipPlayerName') || 'Anonymous');
+    const medal = medalFor(finalTime);
+    const result = {
+      time: finalTime, medal, daily: this.daily, playerName, unlocked: [],
+    };
+    // Shown after a beat, unless the player restarted in the meantime.
+    const shown = new Promise((resolve) => {
+      setTimeout(() => {
+        if (this.wonAt !== wonAt) return;
+        showWinScreen(result);
+        resolve();
+      }, WIN_SCREEN_DELAY_MS);
+    });
+
+    if (this.daily) {
+      const d = recordDaily(finalTime, this.daily.day);
+      Object.assign(result, { prevBest: d.prevBest, isBest: d.isBest });
+      track('daily_win', { modifier: this.daily.id, final_ms: Math.round(finalTime), is_best: Number(d.isBest) });
+      return;
+    }
+
+    result.prevBest = this.bestTime;
+    result.isBest = this.bestTime === null || finalTime < this.bestTime;
+    const recording = result.isBest ? this.recorder.finish(this) : null;
+    if (result.isBest) {
+      this.bestTime = finalTime;
+      localStorage.setItem('bestTime', this.bestTime);
+      if (recording) saveLocalGhost({ name: playerName, time: Math.round(finalTime), ...recording });
+    }
+    const prevMedal = bestMedal();
+    if (recordMedal(medal).improved) {
+      track('medal_earned', { medal });
+      result.unlocked = newlyUnlocked(VARIANTS, prevMedal, medal);
+      result.unlocked.forEach((v) => track('livery_unlocked', { item: v.id, medal: v.medal }));
+    }
+
+    submitScore(playerName, finalTime).then(async (scoreId) => {
+      // Upload the path so others can race it (personal bests only).
+      if (recording && typeof scoreId === 'string') submitGhost(scoreId, playerName, finalTime, recording);
+      const scores = await getTopScores(10);
+      this.topScores = scores;
+      const isWR = scores.length > 0
+        && scores[0].name.toLowerCase() === playerName.toLowerCase()
+        && Math.round(scores[0].time) === Math.round(finalTime);
+      if (isWR && this.wonAt === wonAt) {
+        this.confetti = spawnConfetti();
+        vibrate([100, 50, 100, 50, 100, 50, 100, 50, 800]);
+        playSound('worldrecord');
+      }
+      await shown;
+      winBoardReady(isWR);
+    });
+  }
+
+  updateCamera() {
     // smooth camera follow
-    this.Camera.x += ((window.innerWidth / 2 - this.ship.x) - this.Camera.x) * this.Camera.smoothing;
-    this.Camera.y += ((window.innerHeight / 2 - this.ship.y) - this.Camera.y) * this.Camera.smoothing;
-    
+    if (this.catchCam && (performance.now() > this.catchCam.until || this.crashHold)) this.catchCam = null;
+    const focus = this.catchCam ? this.catchCam.target : this.ship;
+    this.Camera.x += ((window.innerWidth / 2 - focus.x) - this.Camera.x) * this.Camera.smoothing;
+    this.Camera.y += ((window.innerHeight / 2 - focus.y) - this.Camera.y) * this.Camera.smoothing;
     // camera shake (based on the ships velocity)
-    if (this.started) {
+    if (this.started && !this.crashHold) {
       const averageVelocity = Math.floor(Math.abs(this.ship.velocity.x + this.ship.velocity.y) / 2);
       const SHAKE_CONSTANT = 0.037;
       this.Camera.x += Math.random() * averageVelocity * SHAKE_CONSTANT - (averageVelocity * SHAKE_CONSTANT) / 2;
@@ -747,6 +1364,54 @@ class Game {
         this.Camera.y += Math.random() * 100 * SHAKE_CONSTANT - (100 * SHAKE_CONSTANT) / 2;
       }
     }
+    // effect shake (crash, catch)
+    const shake = this.fx.shakeOffset();
+    this.Camera.x += shake.x;
+    this.Camera.y += shake.y;
+  }
+
+  // Ease each vehicle's flame toward its throttle; emit exhaust smoke in the
+  // lower atmosphere and a ground billow near the pad (both capped in Fx).
+  updateExhaust(deltaTime, engineFiring) {
+    this.padBillow = 0;
+    let target = 1; // keyboard: full thrust
+    const ja = this.input.joystickAngle;
+    if (!(this.input.KeyW || this.input.Space) && Input.MouseDown && ja !== null && ja !== undefined
+      && Number.isFinite(Input.x)) {
+      // stick (it also sets ArrowUp when pushed up): more displacement, longer flame
+      const d = Math.hypot(Input.x - joystickCenter.x, Input.y - joystickCenter.y) / joystickRadius;
+      target = 0.35 + 0.65 * Math.min(1, d);
+    }
+    [this.shipFull, this.shipTop, this.shipBottom].forEach((sh) => {
+      const want = engineFiring && sh === this.objective.controlShip ? target : 0;
+      const cur = this.throttles.get(sh) || 0;
+      const throttle = cur + (want - cur) * Math.min(1, deltaTime * (want > cur ? 10 : 14));
+      this.throttles.set(sh, throttle);
+      if (throttle < 0.3 || !this.launched) return;
+      const air = airDensity(sh.y);
+      const back = (sh.rotation + 180) * PI_ON_180;
+      const kind = this.plumeKind(sh);
+      const { len, D } = plumeSize(sh, kind, throttle, air);
+      // billowing smoke along the tail of the plume, only low in the atmosphere
+      const low = Math.max(0, Math.min(1, (air - 0.55) / 0.35));
+      if (low > 0 && Math.random() < deltaTime * 45 * low * throttle) {
+        const at = sh.image.width * 0.48 + len * (0.35 + Math.random() * 0.65);
+        this.fx.exhaustSmoke(sh.x + Math.cos(back) * at, sh.y + Math.sin(back) * at, back, low, D / 40);
+      }
+      const ny = sh.y + Math.sin(back) * (sh.image.width * 0.48 + len);
+      const groundY = PAD_FLOOR_Y;
+      if (ny > groundY - 400) {
+        // plume tail near the pad: feed the steam cloud (capped in PadFx)
+        this.padBillow = Math.max(this.padBillow, throttle * Math.min(1, (ny - (groundY - 400)) / 300));
+      }
+    });
+  }
+
+  // Plume style per vehicle (see PLUME_KIND in effects.js).
+  plumeKind(sh) {
+    if (sh === this.shipBottom) return 'booster';
+    if (sh === this.shipTop) return 'ship';
+    return 'full';
   }
 
   formatTime(ms) {
@@ -756,17 +1421,208 @@ class Game {
     return `${m}:${s}`;
   }
 
+  // Landing target: a pulsing ring plus four corner brackets. Blue while
+  // outside the capture window, amber when the position is good but the
+  // tilt isn't (with the tilt shown), green when a catch would happen now.
+  renderLandingRing() {
+    const cf = this.catchFlash;
+    if (cf) {
+      const k = (performance.now() - cf.at) / 800;
+      if (k >= 1) this.catchFlash = null;
+      else {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.shadowBlur = 20;
+        ctx.shadowColor = 'rgba(80,255,140,1)';
+        ctx.strokeStyle = `rgba(80,255,140,${1 - k})`;
+        ctx.lineWidth = 6 * (1 - k) + 1;
+        ctx.beginPath();
+        ctx.arc(cf.x + this.Camera.x, cf.y + this.Camera.y, 90 * (1 + 0.7 * k), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    if (this.objective.name !== 'landing pad' || !this.objective.controlShip || this.crashHold) return;
+    const x = this.objective.x + this.Camera.x;
+    const y = this.objective.y + this.Camera.y;
+    const r = 90;
+    if (x < -r * 2 || x > window.innerWidth + r * 2 || y < -r * 2 || y > window.innerHeight + r * 2) return;
+    const posOk = Math.abs(this.ship.x - this.objective.x) < CAPTURE_HALF_PX
+      && Math.abs(this.ship.y - this.objective.y) < CAPTURE_HALF_PX;
+    const tilt = Math.round(tiltOff(this.ship.rotation));
+    const inside = posOk && this.ship.rotation > 220 && this.ship.rotation < 320;
+    let rgb = '120,210,255';
+    if (inside) rgb = '80,255,140';
+    else if (posOk) rgb = '255,200,80';
+    const now = performance.now();
+    const pulse = 0.6 + 0.4 * Math.sin(now / (inside ? 120 : 250));
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.shadowBlur = 18;
+    ctx.shadowColor = `rgba(${rgb},1)`;
+    ctx.strokeStyle = `rgba(${rgb},${0.5 + 0.45 * pulse})`;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(x, y, r * (0.95 + 0.05 * pulse), 0, Math.PI * 2);
+    ctx.stroke();
+    // corner brackets: close in and turn slowly while locked
+    const b = r * (inside ? 1.18 : 1.4 + 0.06 * Math.sin(now / 300));
+    const arm = r * 0.32;
+    ctx.translate(x, y);
+    ctx.rotate(inside ? (now / 2000) % (Math.PI * 2) : 0);
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 4; i += 1) {
+      ctx.beginPath();
+      ctx.moveTo(-b, -b + arm);
+      ctx.lineTo(-b, -b);
+      ctx.lineTo(-b + arm, -b);
+      ctx.stroke();
+      ctx.rotate(Math.PI / 2);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.shadowBlur = 0;
+    if (posOk) {
+      hudShadow();
+      ctx.font = font(hudPx(16), 'bold');
+      ctx.textAlign = 'center';
+      ctx.fillStyle = `rgb(${rgb})`;
+      ctx.fillText(inside ? 'IN WINDOW' : `Tilt ${tilt}° – straighten up`, x, y + r * 1.4 + hudPx(16) + 8);
+    }
+    ctx.restore();
+  }
+
+  flipArrowRadius() {
+    return Math.max(this.ship.image.width, this.ship.image.height) / 2 + 24;
+  }
+
+  // Curved arrow around (cx, cy) from the nose direction to straight up,
+  // showing which way to turn. Returns the arc's top y (for layout).
+  renderFlipArrow(cx, cy, r, alpha) {
+    const toUpright = ((270 - this.ship.rotation + 540) % 360) - 180;
+    const start = this.ship.rotation * PI_ON_180;
+    const end = -Math.PI / 2;
+    const clockwise = toUpright > 0;
+    const dir = clockwise ? 1 : -1;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.strokeStyle = `rgba(255, 200, 80, ${alpha})`;
+    ctx.fillStyle = `rgba(255, 200, 80, ${alpha})`;
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.shadowColor = 'rgba(0,0,0,0.6)';
+    ctx.shadowBlur = 4;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, start, end, !clockwise);
+    ctx.stroke();
+    // arrow head at the end of the arc, pointing along it
+    const hx = cx + Math.cos(end) * r;
+    const hy = cy + Math.sin(end) * r;
+    const tangent = end + dir * (Math.PI / 2);
+    const s = 16;
+    ctx.beginPath();
+    ctx.moveTo(hx + Math.cos(tangent) * s, hy + Math.sin(tangent) * s);
+    ctx.lineTo(hx + Math.cos(tangent + 2.4) * s, hy + Math.sin(tangent + 2.4) * s);
+    ctx.lineTo(hx + Math.cos(tangent - 2.4) * s, hy + Math.sin(tangent - 2.4) * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // First-run tutorial card ("1/3 Hold the stick up to thrust" ...).
+  renderTutorial() {
+    const t = this.tutorial;
+    if (!t || !t.visible || !this.started || this.won) return;
+    // Give way to the resume toast and the invert prompt; they matter more right then.
+    if (crashToastTimer || this.invertPromptTimer > 0 || this.checkpointTextTimer > 0) return;
+    const touch = inputMode === 'touch';
+    const steps = {
+      1: [touch ? 'Hold the stick up to thrust' : 'Hold W, ↑ or Space to thrust',
+        'Thrust pushes the way the nose points'],
+      2: [touch ? 'Point the stick where you want the nose to go' : 'Turn the nose with A / D or ← / →',
+        touch ? 'The engine fires once the nose lines up' : 'Follow the arrow at the top'],
+      3: ['Land on the tower, upright',
+        touch ? 'Point the stick up and ease onto the glowing ring' : 'Nose up, then ease onto the glowing ring'],
+    };
+    const [title, sub] = steps[t.step];
+    const fade = Math.min(1, t.stepMs / 300);
+    const maxW = Math.min(window.innerWidth - 32, 460);
+    const titleFont = font(hudPx(22, 20), 'bold');
+    const subFont = font(hudPx(17, 16));
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = titleFont;
+    const titleLines = wrapText(title, maxW - 24);
+    ctx.font = subFont;
+    const subLines = wrapText(sub, maxW - 24);
+    const lineH = Math.round(hudPx(22, 20) * 1.2);
+    const h = 30 + (titleLines.length + subLines.length) * lineH;
+    const cx = window.innerWidth / 2;
+    const top = Math.round(window.innerHeight * 0.34) - h / 2;
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = 'rgba(5, 12, 28, 0.72)';
+    ctx.strokeStyle = 'rgba(120, 200, 255, 0.5)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(cx - maxW / 2, top, maxW, h, 12);
+    else ctx.rect(cx - maxW / 2, top, maxW, h);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = font(15, 'bold');
+    ctx.fillStyle = 'rgba(120, 200, 255, 0.9)';
+    ctx.textAlign = 'left';
+    ctx.fillText(`${t.step}/3`, cx - maxW / 2 + 10, top + 14);
+    ctx.textAlign = 'center';
+    let y = top + 15 + lineH / 2;
+    ctx.font = titleFont;
+    ctx.fillStyle = '#ffffff';
+    titleLines.forEach((line) => { ctx.fillText(line, cx, y); y += lineH; });
+    ctx.font = subFont;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+    subLines.forEach((line) => { ctx.fillText(line, cx, y); y += lineH; });
+    ctx.restore();
+  }
+
+  // Animated thumb on the on-screen stick: before launch and for the first
+  // 5s of the thrust and steer steps (touch only, first run only).
+  renderJoystickHint() {
+    const t = this.tutorial;
+    if (!t || inputMode !== 'touch' || Input.MouseDown || this.won) return;
+    const preStart = !this.started;
+    if (!preStart && (!t.visible || t.step > 2 || t.stepMs > 5000)) return;
+    const phase = (performance.now() % 1600) / 1600;
+    const reach = joystickRadius * 0.75;
+    let angle = -Math.PI / 2;
+    let dist = reach;
+    if (preStart || t.step === 1) dist = reach * Math.min(1, phase * 1.6); // slide up and hold
+    else angle += Math.sin(phase * Math.PI * 2) * 1.1; // sweep left and right
+    const x = joystickCenter.x + Math.cos(angle) * dist;
+    const y = joystickCenter.y + Math.sin(angle) * dist;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = 'rgba(120, 200, 255, 0.35)';
+    ctx.strokeStyle = 'rgba(160, 225, 255, 0.9)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, joystickRadius * 0.32, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // render
   Render() {
     // reset the canvas transform matrix (undo any transformations/rotations)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    // Background {
-    // scale = the distance between the ship and space scaled to be from 0 to 1
-    let scale = 1 - Math.abs((Math.max(this.ship.y, -20000) + 20000) / 20000);
-    // set the fillStyle to gradually turn black as the scale increases to 1
-    ctx.fillStyle = `rgb(${116 - 116 * scale},${162 - 162 * scale}, ${255 - 255 * scale})`;
-    // fill the screen (also clearing the previous screen)
-    ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+    const now = performance.now();
+    const view = this.catchCam ? this.catchCam.target : this.ship; // what the camera is on
+    // Background: gradient sky, sun, far clouds {
+    renderSky(ctx, window.innerWidth, window.innerHeight, view.y);
+    let scale;
+    renderSun(ctx, window.innerWidth, window.innerHeight, view.y);
+    this.clouds.render(ctx, this.Camera, window.innerWidth, window.innerHeight, view.y, false);
     // }
     // Ground {
     // if the camera can see the ground
@@ -788,20 +1644,17 @@ class Game {
       ctx.fillRect(0, this.Camera.y + GROUND_LEVEL + 168, window.innerWidth, window.innerHeight - this.Camera.y + GROUND_LEVEL + 150);
     }
     // }
-    // Stars {
-    // for each star
-    for (let i = 0; i < this.stars.length; i += 1) {
-      // render it (passing in the canvas context and the Camera)
-      this.stars[i].render(ctx, this.Camera);
-    }
+    // Stars: soft, twinkling, faded out under the top HUD {
+    const starAlpha = Math.max(0, Math.min(1, (-view.y - 15000) / 3000));
+    this.starField.render(ctx, this.Camera, window.innerWidth, window.innerHeight, starAlpha, this.hudBottom, now);
     // }
     // Earth {
     // if the ship is less than 25km from space
-    if (this.ship.y < -15000) {
-      scale = 2 - Math.min(-(this.ship.y + 15000) / 7500, 2);
+    if (view.y < -15000) {
+      scale = 2 - Math.min(-(view.y + 15000) / 7500, 2);
       // Earth1.png is 602px vs the original 1000px — scale up to match visual size
       const earthDrawScale = scale * (1000 / 602);
-      const yOffset = Math.max((this.ship.y + 15000) / 100, -200);
+      const yOffset = Math.max((view.y + 15000) / 100, -200);
       const earthW = window.innerWidth * earthDrawScale;
       const earthX = window.innerWidth / 2 - earthW / 2;
       const earthY = window.innerHeight + yOffset;
@@ -823,139 +1676,234 @@ class Game {
       ctx.drawImage(Images.earth, earthX, earthY, earthW, earthW);
     }
     // }
+    // Ghost (drawn first so the player's own ship is on top) {
+    this.renderGhost();
+    // }
+    // Landing target ring (behind the ships) {
+    this.renderLandingRing();
+    // }
     // Scene {
     this.scene.render(ctx, this.Camera);
     // }
-    // Particles {
-    const game = this;
-    for (let i = 0; i < game.particles.length; i += 1) {
-      if (game.Camera.x + game.particles[i].x >= 0 && game.Camera.x + game.particles[i].x <= window.innerWidth && game.Camera.y + this.particles[i].y >= 0 && game.Camera.y + game.particles[i].y <= window.innerHeight) {
-        game.particles[i].render(ctx, game.Camera);
-      }
-    }
+    // Exhaust flames (additive, on top of the hulls), then smoke/debris/fire {
+    [this.shipFull, this.shipTop, this.shipBottom].forEach((sh) => {
+      const throttle = this.throttles.get(sh) || 0;
+      if (throttle > 0.03) drawExhaust(ctx, this.Camera, sh, throttle, airDensity(sh.y), now, this.plumeKind(sh), PAD_FLOOR_Y);
+    });
+    this.padFx.render(ctx, this.Camera, window.innerWidth, window.innerHeight);
+    this.fx.render(ctx, this.Camera, window.innerWidth, window.innerHeight);
+    // near clouds pass in front of the vehicle (speed cue)
+    this.clouds.render(ctx, this.Camera, window.innerWidth, window.innerHeight, this.ship.y, true);
     // }
     // UI {
-    // HUD scale: 1.0 at 1200px wide, smaller on mobile, capped at 1.6 on large screens
-    const hudScale = Math.max(0.5, Math.min(1.6, window.innerWidth / 1200));
-    const hudPx = (base) => Math.round(base * hudScale);
-    const hudFontLg = `${hudPx(20)}px Trebuchet MS`;
-    const hudFontMd = `${hudPx(16)}px Trebuchet MS`;
-    const hudFontSm = `${hudPx(13)}px Trebuchet MS`;
-    const hudFontSmBold = `bold ${hudPx(13)}px Trebuchet MS`;
-    const hudFontXl = `${hudPx(28)}px Trebuchet MS`;
-    const hudLineH = hudPx(26);
+    // Sizes come from the shorter screen side (see hudPx) so a portrait phone
+    // gets the same readable text as a desktop. Every HUD string gets a dark
+    // shadow, the blocks get a translucent pill, so text reads over the white
+    // sky and over the Earth.
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const narrow = W < 600; // phones: stack the top HUD instead of side by side
+    const bodyPx = hudPx(16);
+    const smallPx = hudPx(15);
+    const timerPx = hudPx(24, 20);
+    const alertPx = hudPx(26, 24);
+    const bigPx = hudPx(30, 24);
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    hudShadow();
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = hudFontXl;
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    let bigText = '';
     if (this.started) {
-      if (!this.launched) {
-        ctx.fillText(`Launch in T${((performance.now() - this.launchTime) / 1000).toFixed(2)}`, Math.floor(window.innerWidth / 2), Math.floor(window.innerHeight / 4));
-      } else if (this.won) {
-        ctx.fillText('Mission Success!', Math.floor(window.innerWidth / 2), Math.floor(window.innerHeight / 4));
-      }
+      if (!this.launched) bigText = `Launch in T${((performance.now() - this.launchTime) / 1000).toFixed(2)}`;
+      else if (this.won) bigText = `Mission Success! ${this.formatTime(this.missionTime + this.penaltyMs)}`;
     } else {
-      ctx.fillText('Press space or tap to start!', Math.floor(window.innerWidth / 2), Math.floor(window.innerHeight / 4));
-      ctx.font = hudFontMd;
-      ctx.fillText('On mobile, tap higher for thrust, lower half to rotate', Math.floor(window.innerWidth / 2), Math.floor(window.innerHeight / 4) + hudPx(30));
+      bigText = inputMode === 'touch' ? 'Push the stick up to launch' : 'Press Space or ↑ to launch';
     }
-    // timer + best time (top center) — always visible
-    const timeCx = Math.floor(window.innerWidth / 2);
+
+    // timer, best time and rank (top center) — always visible
+    const timeCx = Math.floor(W / 2);
     const timeStr = this.formatTime(this.missionTime);
+    const timerY = Math.round(timerPx * 1.25);
     ctx.fillStyle = '#ffffff';
+    ctx.font = font(timerPx, 'bold');
     if (this.penaltyMs > 0) {
-      const penaltySecs = Math.round(this.penaltyMs / 1000);
-      const penaltyStr = `+${penaltySecs}s`;
-      ctx.font = `${hudPx(22)}px Trebuchet MS`;
+      const penaltyStr = `+${Math.round(this.penaltyMs / 1000)}s`;
       ctx.textAlign = 'left';
       const timeWidth = ctx.measureText(timeStr).width;
-      ctx.font = `${hudPx(15)}px Trebuchet MS`;
+      ctx.font = font(smallPx, 'bold');
       const penaltyWidth = ctx.measureText(penaltyStr).width;
-      const gap = hudPx(4);
-      const groupWidth = timeWidth + gap + penaltyWidth;
-      const groupX = timeCx - groupWidth / 2;
-      ctx.font = `${hudPx(22)}px Trebuchet MS`;
-      ctx.fillText(timeStr, groupX, hudPx(30));
-      ctx.font = `${hudPx(15)}px Trebuchet MS`;
-      ctx.fillStyle = '#ff4444';
-      ctx.fillText(penaltyStr, groupX + timeWidth + gap, hudPx(30));
+      const gap = 6;
+      const groupX = timeCx - (timeWidth + gap + penaltyWidth) / 2;
+      ctx.font = font(timerPx, 'bold');
+      ctx.fillText(timeStr, groupX, timerY);
+      ctx.font = font(smallPx, 'bold');
+      ctx.fillStyle = '#ff6b6b';
+      ctx.fillText(penaltyStr, groupX + timeWidth + gap, timerY);
     } else {
-      ctx.font = `${hudPx(22)}px Trebuchet MS`;
       ctx.textAlign = 'center';
-      ctx.fillText(timeStr, timeCx, hudPx(30));
+      ctx.fillText(timeStr, timeCx, timerY);
     }
-    ctx.font = hudFontMd;
+    let centerY = timerY + Math.round(smallPx * 1.35);
+    ctx.font = font(smallPx);
     ctx.textAlign = 'center';
-    ctx.fillStyle = this.won && this.bestTime !== null && this.missionTime === this.bestTime ? '#ffd700' : 'rgba(255,255,255,0.6)';
-    ctx.fillText(this.bestTime !== null ? `Best: ${this.formatTime(this.bestTime)}` : 'Best: --:--.--', timeCx, hudPx(54));
+    if (this.daily) {
+      // Daily: its own local best and a label instead of the global rank line.
+      const dBest = dailyBest(this.daily.day);
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fillText(dBest !== null ? `Daily best ${this.formatTime(dBest)}` : 'Daily best --:--.--', timeCx, centerY);
+      centerY += Math.round(smallPx * 1.3);
+      ctx.font = font(smallPx, 'bold');
+      ctx.fillStyle = '#7fe3ff';
+      ctx.fillText(`DAILY · ${this.daily.name} (${this.daily.desc})`, timeCx, centerY);
+    } else {
+      ctx.fillStyle = this.won && this.bestTime !== null && this.missionTime === this.bestTime ? '#ffd700' : 'rgba(255,255,255,0.85)';
+      ctx.fillText(this.bestTime !== null ? `Best ${this.formatTime(this.bestTime)}` : 'Best --:--.--', timeCx, centerY);
+      // Own rank + the next place to beat (the full Top 10 lives in the menus,
+      // not over the flight).
+      const rankStr = rankLine(
+        rankTarget(this.topScores, localStorage.getItem('starshipPlayerName') || '', this.bestTime),
+        (ms) => this.formatTime(ms),
+      );
+      if (rankStr) {
+        centerY += Math.round(smallPx * 1.3);
+        ctx.fillStyle = 'rgba(255,215,0,0.95)';
+        ctx.fillText(rankStr, timeCx, centerY);
+      }
+    }
     if (isAdsRemoved() && (this.checkpointInSpace || this.checkpointBoosterLanded)) {
-      ctx.font = `${hudPx(12)}px Trebuchet MS`;
-      ctx.fillStyle = this.penaltyWaivers > 0 ? 'rgba(100,220,100,0.85)' : 'rgba(255,255,255,0.3)';
+      centerY += Math.round(smallPx * 1.3);
+      ctx.font = font(hudPx(14));
+      ctx.fillStyle = this.penaltyWaivers > 0 ? 'rgba(120,235,120,0.95)' : 'rgba(255,255,255,0.6)';
       ctx.fillText(
         this.penaltyWaivers > 0 ? `${this.penaltyWaivers} penalty waiver${this.penaltyWaivers !== 1 ? 's' : ''} left` : 'No waivers left',
-        timeCx, hudPx(70)
+        timeCx, centerY,
       );
     }
-    // objective + telemetry (top left)
-    ctx.font = hudFontLg;
+
+    // objective + telemetry (top left, two lines). On phones this sits under
+    // the centre column so the two never overlap.
+    const rot = ((Math.round(this.ship.rotation) % 360) + 360) % 360;
+    const telemetry = `ALT ${Math.abs(this.ship.y / 200).toFixed(1)} km · ROT ${rot}°`;
+    const lineH = Math.round(bodyPx * 1.35);
+    const blockTop = narrow ? centerY + Math.round(bodyPx * 0.9) : Math.round(bodyPx * 0.6);
+    const blockLines = this.objective.text ? [this.objective.text, telemetry] : [telemetry];
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(this.objective.text, 10, hudLineH);
-    ctx.fillText(`Rotation: ${Math.round(this.ship.rotation) % 360}°`, 10, hudLineH * 2);
-    ctx.fillText(`Altitude: ${Math.abs(this.ship.y / 200).toFixed(2)}km`, 10, hudLineH * 3);
-    // Mini leaderboard (left HUD)
-    if (this.topScores.length > 0) {
-      const playerName = localStorage.getItem('starshipPlayerName') || '';
-      const lbStartY = hudLineH * 3 + hudPx(22);
-      const lbRightX = hudPx(220);
-      const lbRowH = hudPx(18);
-      ctx.font = hudFontSmBold;
-      ctx.fillStyle = 'rgba(255,255,255,0.5)';
-      ctx.textAlign = 'left';
-      ctx.fillText('TOP 10', 10, lbStartY);
-      ctx.font = hudFontSm;
-      this.topScores.forEach((entry, i) => {
-        const y = lbStartY + lbRowH + i * lbRowH;
-        ctx.fillStyle = entry.name === playerName ? 'rgba(255,215,0,0.9)' : 'rgba(255,255,255,0.55)';
-        ctx.fillText(`${i + 1}. ${entry.name}`, 10, y);
-        ctx.textAlign = 'right';
-        ctx.fillText(this.formatTime(entry.time), lbRightX, y);
-        ctx.textAlign = 'left';
-      });
+    ctx.font = font(bodyPx, 'bold');
+    const blockW = Math.max(...blockLines.map((l) => ctx.measureText(l).width));
+    drawPill(4, blockTop, blockW + 16, lineH * blockLines.length + 8);
+    blockLines.forEach((line, i) => {
+      ctx.font = font(bodyPx, i === 0 && this.objective.text ? 'bold' : '');
+      ctx.fillStyle = i === 0 && this.objective.text ? '#ffffff' : 'rgba(225,240,255,0.95)';
+      ctx.fillText(line, 12, blockTop + 4 + lineH * (i + 1) - Math.round(lineH * 0.28));
+    });
+    let hudBottom = Math.max(centerY, blockTop + lineH * blockLines.length + 8);
+
+    // countdown / launch prompt / mission success, below the top HUD
+    if (bigText) {
+      ctx.font = font(bigPx, 'bold');
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffffff';
+      const bigY = Math.max(Math.floor(H / 4), hudBottom + Math.round(bigPx * 1.3));
+      wrapText(bigText, W - 32).forEach((line, i) => ctx.fillText(line, Math.floor(W / 2), bigY + i * bigPx * 1.15));
     }
-    // arrow pointing to the objective
-    if (this.objective.type === 'location') {
-      ctx.translate(window.innerWidth / 2, hudPx(110));
+
+    // arrow pointing to the objective (from launch on; before that it only
+    // crowds the countdown)
+    if (this.objective.type === 'location' && this.launched) {
+      const arrowY = narrow ? hudBottom + 40 : Math.max(hudPx(110), hudBottom + 40);
+      ctx.translate(W / 2, arrowY);
       ctx.rotate(Math.atan2(this.objective.y - this.ship.y, this.objective.x - this.ship.x) + Math.PI / 2);
       ctx.drawImage(Images.arrow_white, -Images.arrow_white.width / 2, -Images.arrow_white.height / 2);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.font = hudFontMd;
+      ctx.font = font(bodyPx, 'bold');
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(`${(Math.sqrt((this.ship.x - this.objective.x) ** 2 + (this.ship.y - this.objective.y) ** 2) / 200).toFixed(2)}km to ${this.objective.name}`, window.innerWidth / 2, hudPx(180));
+      ctx.fillText(`${(Math.sqrt((this.ship.x - this.objective.x) ** 2 + (this.ship.y - this.objective.y) ** 2) / 200).toFixed(2)} km to ${this.objective.name}`, W / 2, arrowY + 34 + bodyPx);
+      hudBottom = arrowY + 40 + bodyPx;
     }
-    // Checkpoint saved text
-    if (this.checkpointTextTimer > 0) {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = `rgba(0, 255, 136, ${Math.min(this.checkpointTextTimer / 500, 1)})`;
-      ctx.font = hudFontLg;
-      ctx.textAlign = 'center';
-      ctx.fillText(this.checkpointText || 'Checkpoint saved!', window.innerWidth / 2, window.innerHeight / 2);
+
+    // Centered alerts (checkpoint, invert): big, on a pill, with a pulse.
+    // They sit between the top HUD and the ship, which is at screen centre.
+    this.hudBottom = hudBottom;
+    let alertY = Math.max(H * 0.3, hudBottom + alertPx * 1.9);
+    if (this.crashHold) {
+      // Freeze-frame reason, fading in after the flash.
+      const a = Math.min(1, (now - this.crashHold.at - 120) / 200);
+      if (a > 0) {
+        drawAlert([
+          [this.crashHold.reason, font(alertPx, 'bold'), `rgba(255, 120, 100, ${a})`],
+          [this.crashHold.hasCheckpoint ? 'Back to checkpoint…' : 'Restarting…', font(bodyPx, 'bold'), `rgba(255, 255, 255, ${0.8 * a})`],
+        ], W / 2, alertY, 1, a);
+      }
     }
-    // Invert-for-landing prompt
-    if (this.invertPromptTimer > 0) {
+    if (this.checkpointTextTimer > 0 && !this.crashHold) {
+      const a = Math.min(this.checkpointTextTimer / 500, 1);
+      const age = 3000 - this.checkpointTextTimer;
+      const banner = this.checkpointText === 'BOOSTER CAUGHT';
+      const lines = [[this.checkpointText || 'Checkpoint saved!',
+        font(banner ? hudPx(34, 28) : alertPx, 'bold'),
+        banner ? `rgba(255, 215, 90, ${a})` : `rgba(0, 255, 136, ${a})`]];
+      if (this.checkpointSub) lines.push([this.checkpointSub, font(bodyPx + 2, 'bold'), `rgba(0, 255, 136, ${a})`]);
+      if (this.splitText) {
+        lines.push([this.splitText, font(bodyPx + 2, 'bold'),
+          this.splitAhead ? `rgba(120, 255, 160, ${a})` : `rgba(255, 150, 130, ${a})`]);
+      }
+      drawAlert(lines, W / 2, alertY, alertPulse(age), a);
+    }
+    // Starlink deploy counter
+    if (this.objective.name === 'Starlink satellites' && this.starlinksDeployed > 0 && !this.crashHold) {
+      const deployed = [[`${this.starlinksDeployed}/10 satellites deployed`, font(alertPx, 'bold'), '#bfe6ff']];
+      drawAlert(deployed, W / 2, alertY, 1, 1);
+    }
+    if (this.invertPromptTimer > 0 && !this.crashHold) {
       const alpha = Math.min(this.invertPromptTimer / 500, 1);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.textAlign = 'center';
-      ctx.font = hudFontLg;
-      ctx.fillStyle = `rgba(255, 80, 80, ${alpha})`;
-      ctx.fillText('INVERT FOR LANDING', window.innerWidth / 2, window.innerHeight / 2 - 40);
-      ctx.font = hudFontMd;
-      ctx.fillStyle = `rgba(255, 200, 80, ${alpha})`;
-      ctx.fillText('Rotate upright ↑ to prepare', window.innerWidth / 2, window.innerHeight / 2);
+      const age = 6000 - this.invertPromptTimer;
+      // Which way to turn to get upright (rotation grows clockwise on screen).
+      const toUpright = ((270 - this.ship.rotation + 540) % 360) - 180;
+      let hint = 'Upright – hold it there';
+      const lines = [
+        ['INVERT FOR LANDING', font(alertPx, 'bold'), `rgba(255, 90, 90, ${alpha})`],
+        [hint, font(bodyPx + 2, 'bold'), `rgba(255, 205, 90, ${alpha})`],
+      ];
+      if (Math.abs(toUpright) > 12) {
+        const touch = inputMode === 'touch' && joystickWanted(this);
+        if (touch) hint = 'Point the stick up';
+        else hint = toUpright > 0 ? 'Turn right (D / →)' : 'Turn left (A / ←)';
+        lines[1][0] = hint;
+        if (touch) {
+          // Arrow around the stick: from where the nose points to straight up.
+          this.renderFlipArrow(joystickCenter.x, joystickCenter.y, stickDrawRadius(this) + 14, alpha);
+        } else {
+          // Arrow around the ship; keep the alert pill clear of it.
+          const cx = this.ship.x + this.Camera.x;
+          const cy = this.ship.y + this.Camera.y;
+          const r = this.flipArrowRadius();
+          this.renderFlipArrow(cx, cy, r, alpha);
+          const h = alertHeight(lines);
+          const arcTop = cy - r - 20;
+          if (alertY + h / 2 > arcTop) {
+            const above = arcTop - h / 2;
+            const below = cy + r + 20 + h / 2;
+            if (above - h / 2 >= hudBottom) alertY = above;
+            else if (below + h / 2 <= H - 8) alertY = below;
+          }
+        }
+      }
+      drawAlert(lines, W / 2, alertY, alertPulse(age), alpha);
     }
+    ctx.restore();
+    // }
+    // First-run tutorial
+    this.renderTutorial();
     // Render the joystick
-    renderJoystick();
+    renderJoystick(this, this.engineFiring && !!this.objective.controlShip);
+    this.renderJoystickHint();
+    // Crash flash (screen-space, on top)
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.fx.renderFlash(ctx, window.innerWidth, window.innerHeight);
     // World-record confetti (screen-space, on top of everything)
     if (this.confetti.length > 0) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1014,11 +1962,12 @@ function renderConfetti(pieces) {
 const GAME_URL = 'https://play.google.com/store/apps/details?id=com.crackerjax3.starshiplander&pcampaignid=web_share';
 
 async function shareGame() {
-  const name = localStorage.getItem('starshipPlayerName') || 'Anonymous';
+  track('share_click');
+  const name = displayCallsign(localStorage.getItem('starshipPlayerName') || 'Anonymous');
   const bestMs = parseFloat(localStorage.getItem('bestTime'));
   const rank = window._shareRank || null;
 
-  let text = `🚀 I'm ${name} and I landed the SpaceX Starship`;
+  let text = `🚀 I'm ${name} and I landed the Starship in ${GAME_NAME}`;
   if (bestMs) text += ` in ${formatTime(bestMs)}`;
   if (rank) text += ` — ranked #${rank} on the global leaderboard`;
   text += `! I bet you can't beat me!`;
@@ -1026,7 +1975,7 @@ async function shareGame() {
   try {
     // Native Android/iOS share sheet via Capacitor
     await Share.share({
-      title: 'Starship Lander',
+      title: GAME_NAME,
       text,
       url: GAME_URL,
       dialogTitle: 'Share with friends',
@@ -1034,7 +1983,7 @@ async function shareGame() {
   } catch {
     // Fallback: Web Share API (some browsers)
     if (navigator.share) {
-      navigator.share({ title: 'Starship Lander', text, url: GAME_URL }).catch(() => {});
+      navigator.share({ title: GAME_NAME, text, url: GAME_URL }).catch(() => {});
     } else {
       // Last resort: copy to clipboard + toast
       navigator.clipboard?.writeText(`${text}\n${GAME_URL}`).catch(() => {});
@@ -1043,12 +1992,12 @@ async function shareGame() {
   }
 }
 
-function showToast(msg) {
+function showToast(msg, ms = 2500) {
   const t = document.createElement('div');
   t.textContent = msg;
-  t.style.cssText = 'position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.75);color:#fff;padding:10px 20px;border-radius:20px;font-family:Trebuchet MS,sans-serif;font-size:0.9em;z-index:99;pointer-events:none';
+  t.style.cssText = 'position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.75);color:#fff;padding:10px 20px;border-radius:20px;font-family:var(--font-ui);font-size:16px;z-index:99;pointer-events:none;max-width:80%;text-align:center';
   document.body.appendChild(t);
-  setTimeout(() => t.remove(), 2500);
+  setTimeout(() => t.remove(), ms);
 }
 
 // --- Scoreboard helpers ---
@@ -1059,32 +2008,350 @@ function formatTime(ms) {
   return `${m}:${s}`;
 }
 
-function showScoreboard(scores, myTime, isWorldRecord) {
-  // Store rank for share button
-  const rankIdx = scores.findIndex(s => Math.round(s.time) === Math.round(myTime));
-  window._shareRank = rankIdx >= 0 ? rankIdx + 1 : null;
+// Build a leaderboard row with textContent so player names can never inject HTML.
+// Names go through moderation; tapping someone else's name offers to hide it
+// on this device (shows as their "Pilot ####" alias from then on).
+function fillScoreRow(tr, rank, entry, playerName = '') {
+  const shown = displayCallsign(entry.name);
+  [rank, shown, formatTime(entry.time), entry.flights ?? 1].forEach((value, col) => {
+    const td = document.createElement('td');
+    td.textContent = String(value);
+    const isMe = entry.name.toLowerCase() === String(playerName).toLowerCase();
+    if (col === 1 && !isMe && shown !== aliasFor(entry.name)) {
+      td.title = 'Tap to hide this name';
+      td.style.cursor = 'pointer';
+      td.addEventListener('click', () => {
+        // eslint-disable-next-line no-alert
+        if (!window.confirm(`Hide the callsign "${shown}" on this device? It will show as ${aliasFor(entry.name)}.`)) return;
+        hideCallsign(entry.name);
+        track('callsign_hidden');
+        td.textContent = aliasFor(entry.name);
+        td.title = '';
+        td.style.cursor = '';
+      }, { once: true });
+    }
+    tr.appendChild(td);
+  });
+}
 
-  const body = document.getElementById('scoreboard-body');
-  const status = document.getElementById('scoreboard-status');
-  const wrBanner = document.getElementById('wr-banner');
-  wrBanner.style.display = isWorldRecord ? 'block' : 'none';
-  body.innerHTML = '';
-  if (scores.length === 0) {
-    status.textContent = 'No scores yet — Firebase not configured or you\'re the first!';
-  } else {
-    status.textContent = '';
-    scores.forEach((entry, i) => {
-      const tr = document.createElement('tr');
-      if (Math.round(entry.time) === Math.round(myTime)) tr.classList.add('highlight');
-      tr.innerHTML = `<td>${i + 1}</td><td>${entry.name}</td><td>${formatTime(entry.time)}</td><td>${entry.flights ?? 1}</td>`;
-      body.appendChild(tr);
+let activeGame = null; // the Game, once created (menus are wired before it exists)
+
+// --- Leaderboard views (pause menu + win screen) ---
+const PERIOD_TABS = [['today', 'Today'], ['week', 'Week'], ['all', 'All-time']];
+let boardPeriod = 'all'; // last tab picked, shared by both views
+let boardRequest = 0; // newest board render wins
+
+function savedName() {
+  return localStorage.getItem('starshipPlayerName') || '';
+}
+
+function sameName(a, b) {
+  return String(a).toLowerCase() === String(b).toLowerCase();
+}
+
+function renderBoardTabs(container, onPick) {
+  container.replaceChildren(...PERIOD_TABS.map(([period, label]) => {
+    const b = document.createElement('button');
+    b.className = `board-tab${period === boardPeriod ? ' active' : ''}`;
+    b.textContent = label;
+    b.addEventListener('click', () => {
+      if (period === boardPeriod) return;
+      boardPeriod = period;
+      track('board_tab', { period });
+      renderBoardTabs(container, onPick);
+      onPick(period);
     });
+    return b;
+  }));
+}
+
+// Fill a leaderboard table for `boardPeriod`: the top rows plus the player's
+// own row (with neighbours) even when they're outside the top. Returns the
+// fetched board, or null if a newer render replaced this one.
+async function renderBoard(bodyId, statusId, top) {
+  boardRequest += 1;
+  const request = boardRequest;
+  const period = boardPeriod;
+  const body = document.getElementById(bodyId);
+  const status = document.getElementById(statusId);
+  status.textContent = 'Loading scores…';
+  body.replaceChildren();
+  const board = await getBoard(period);
+  const playerName = savedName();
+  const me = submittableName(playerName);
+  const idx = board.rows.findIndex((r) => sameName(r.name, me));
+  const shown = compactRows(board.rows, idx, top, 1);
+  const flights = await withFlights(shown.filter((r) => !r.gap).map((r) => r.entry));
+  if (request !== boardRequest) return null;
+  if (!board.rows.length) {
+    status.textContent = {
+      today: 'No landings today yet — be the first!',
+      week: 'No landings this week yet — be the first!',
+    }[period] || 'No scores yet — be the first!';
+    return board;
   }
-  document.getElementById('overlay-scoreboard').style.display = 'flex';
+  status.textContent = '';
+  let f = 0;
+  shown.forEach((r) => {
+    const tr = document.createElement('tr');
+    if (r.gap) {
+      const td = document.createElement('td');
+      td.colSpan = 4;
+      td.className = 'board-gap';
+      td.textContent = '···';
+      tr.appendChild(td);
+    } else {
+      if (sameName(r.entry.name, me)) tr.classList.add('highlight');
+      fillScoreRow(tr, r.rank, flights[f], playerName);
+      f += 1;
+    }
+    body.appendChild(tr);
+  });
+  if (period === 'all' && idx >= 0) window._shareRank = idx + 1; // share text
+  return board;
+}
+
+// --- Win screen ---
+let winResult = null; // the result handed to showWinScreen (see Game.handleWin)
+
+function $(id) { return document.getElementById(id); }
+
+// --- Bundle 6: in-context monetization ---------------------------------------
+let devForceOffers = false; // dev-only (see window.__monet); never set in production
+
+// "Remove ads · <price>" link: only in the app, only for players who still see
+// ads, and only after an interstitial has played this session.
+function updateWinNoAds() {
+  const link = $('win-noads-btn');
+  if (!link) return;
+  const force = import.meta.env?.DEV && devForceOffers;
+  const show = force || (adsActive() && purchasesSupported() && interstitialsThisSession() > 0);
+  if (!show || isAdsRemoved()) { link.style.display = 'none'; return; }
+  if (!link.disabled) link.textContent = removeAdsLabel(getPrice(REMOVE_ADS), ' · ');
+  if (link.style.display === 'none') track('remove_ads_offer_shown', { placement: 'win', price_known: Number(Boolean(getPrice(REMOVE_ADS))) });
+  link.style.display = 'block';
+}
+
+async function buyRemoveAdsFromWin() {
+  const link = $('win-noads-btn');
+  if (link.disabled || isAdsRemoved()) return;
+  track('remove_ads_offer_click', { placement: 'win' });
+  link.disabled = true;
+  link.textContent = 'Opening store…';
+  const message = await purchaseRemoveAds().catch(() => 'Something went wrong with the purchase. Please try again.');
+  link.disabled = false;
+  if (message) showToast(message, 4000);
+  if (isAdsRemoved()) showToast('Ads removed. Thank you!', 3000);
+  updateWinNoAds();
+}
+
+// Waits up to `ms` for remove-ads ownership (the store confirms a purchase a
+// moment after the order call returns).
+function waitForAdsRemoved(ms) {
+  return new Promise((resolve) => {
+    if (isAdsRemoved()) { resolve(true); return; }
+    let off = null;
+    const timer = setTimeout(() => { off?.(); resolve(isAdsRemoved()); }, ms);
+    off = onOwnershipChange(() => {
+      if (!isAdsRemoved()) return;
+      clearTimeout(timer);
+      off();
+      resolve(true);
+    });
+  });
+}
+
+// Pre-ad screen, shown right before an interstitial. Resolves 'purchased'
+// (skip the ad; ads are now off for good via the ownership flag) or
+// 'continue' (play the interstitial). No close button, no countdown; taps in
+// the first moment are ignored so a double tap on the win screen can't land.
+const PREADS_ARM_MS = 500;
+function showPreAdScreen(prevRect) {
+  return new Promise((resolve) => {
+    const ov = $('overlay-preads');
+    const buy = $('preads-buy-btn');
+    const cont = $('preads-continue-btn');
+    const msg = $('preads-msg');
+    const priceKnown = () => Number(Boolean(getPrice(REMOVE_ADS)));
+    let busy = false;
+    let done = false;
+    let offOwnership = null;
+    const label = () => { if (!busy) buy.textContent = removeAdsLabel(getPrice(REMOVE_ADS)); };
+
+    const finish = (choice) => {
+      if (done) return;
+      done = true;
+      offOwnership?.();
+      buy.onclick = null;
+      cont.onclick = null;
+      ov.style.display = 'none';
+      resolve(choice);
+    };
+    const purchased = () => {
+      if (done) return;
+      track('preads_purchase', { price_known: priceKnown() });
+      showToast('Ads removed. Thank you!', 3000);
+      finish('purchased');
+    };
+    // Price can arrive late; a purchase can also complete from elsewhere.
+    offOwnership = onOwnershipChange(() => {
+      if (isAdsRemoved()) purchased();
+      else label();
+    });
+
+    busy = false;
+    buy.disabled = false;
+    cont.disabled = false;
+    msg.textContent = '';
+    label();
+    touchMouseReleased();
+    setThrust(false);
+
+    // Put the buttons on the half of the screen away from the tap that got
+    // us here, then make sure neither button covers that spot.
+    const h = window.innerHeight;
+    const prevMid = prevRect ? prevRect.top + prevRect.height / 2 : h;
+    const setPos = (top) => {
+      ov.classList.toggle('at-top', top);
+      ov.classList.toggle('at-bottom', !top);
+    };
+    setPos(prevMid > h / 2);
+    ov.style.display = 'flex';
+    const hits = (el) => {
+      if (!prevRect) return false;
+      const r = el.getBoundingClientRect();
+      return r.left < prevRect.right && r.right > prevRect.left && r.top < prevRect.bottom && r.bottom > prevRect.top;
+    };
+    if (hits(buy) || hits(cont)) setPos(!ov.classList.contains('at-top'));
+    const armedAt = performance.now() + PREADS_ARM_MS;
+    track('preads_offer_shown', { price_known: priceKnown() });
+
+    buy.onclick = async () => {
+      if (busy || done || performance.now() < armedAt) return;
+      busy = true;
+      buy.disabled = true;
+      cont.disabled = true;
+      msg.textContent = '';
+      buy.textContent = 'Opening store…';
+      let message = null;
+      try { message = await purchaseRemoveAds(); } catch { message = 'Something went wrong with the purchase. Please try again.'; }
+      if (!message && !isAdsRemoved()) await waitForAdsRemoved(4000);
+      if (done) return;
+      if (isAdsRemoved()) { purchased(); return; }
+      busy = false;
+      buy.disabled = false;
+      cont.disabled = false;
+      label();
+      track('preads_purchase_failed', { reason: message ? 'error' : 'cancelled', price_known: priceKnown() });
+      msg.textContent = message || 'Purchase not completed.';
+    };
+    cont.onclick = () => {
+      if (busy || done || performance.now() < armedAt) return;
+      track('preads_continue', { price_known: priceKnown() });
+      finish('continue');
+    };
+  });
+}
+
+function signedSeconds(ms) {
+  return `${ms < 0 ? '−' : '+'}${(Math.abs(ms) / 1000).toFixed(2)}s`;
+}
+
+// One line comparing the run with the player's previous best.
+function deltaLine(r) {
+  if (r.prevBest === null || r.prevBest === undefined) return { text: r.daily ? 'First daily landing today!' : 'First landing · new best!', best: true };
+  if (r.isBest) return { text: `New best! ${signedSeconds(r.time - r.prevBest)}`, best: true };
+  return { text: `${signedSeconds(r.time - r.prevBest)} vs best ${formatTime(r.prevBest)}`, best: false };
+}
+
+// Rank + gap to the next place for the current tab, then the table.
+async function refreshWinBoard() {
+  const r = winResult;
+  if (!r || r.daily) return;
+  const board = await renderBoard('scoreboard-body', 'scoreboard-status', 5);
+  if (!board || winResult !== r) return;
+  const sum = rankSummary(board.rows, r.playerName, r.time);
+  const where = { today: 'today', week: 'this week', all: 'all-time' }[boardPeriod];
+  const rankEl = $('win-rank');
+  const gapEl = $('win-gap');
+  if (!sum.rank) {
+    rankEl.textContent = 'Rank unavailable';
+    gapEl.textContent = 'Offline? Your time is saved on this device.';
+  } else if (board.truncated && !sum.onBoard && sum.rank > board.rows.length) {
+    rankEl.textContent = `Outside the top ${board.rows.length} ${where}`;
+    gapEl.textContent = '';
+  } else {
+    rankEl.textContent = `#${sum.rank} of ${sum.total} ${where}`;
+    gapEl.textContent = sum.ahead
+      ? `${(sum.ahead.gapMs / 1000).toFixed(2)}s behind #${sum.ahead.rank} ${displayCallsign(sum.ahead.name)}`
+      : 'Top of the board!';
+  }
+}
+
+function showWinScreen(r) {
+  winResult = r;
+  window._shareRank = null;
+  $('wr-banner').style.display = 'none';
+  $('win-mode').textContent = r.daily ? `📅 Daily challenge · ${r.daily.name} (${r.daily.desc})` : 'Booster and ship caught!';
+  $('win-mode').classList.toggle('daily', Boolean(r.daily));
+  $('win-time').textContent = formatTime(r.time);
+  const delta = deltaLine(r);
+  $('win-delta').textContent = delta.text;
+  $('win-delta').classList.toggle('best', delta.best);
+
+  const info = MEDAL_INFO[r.medal];
+  const medalEl = $('win-medal');
+  medalEl.replaceChildren();
+  const icon = document.createElement('span');
+  icon.className = 'win-medal-icon';
+  icon.textContent = info.icon;
+  const label = document.createElement('span');
+  label.textContent = info.label;
+  label.style.color = info.colour;
+  medalEl.append(icon, label);
+  // Next medal up, and whether it still unlocks a livery.
+  const next = nextMedal(r.time);
+  let nextText = '';
+  if (next) {
+    const livery = !r.daily && VARIANTS.some((v) => v.medal === next.medal && !isUnlocked(v));
+    nextText = `${(next.gapMs / 1000).toFixed(2)}s faster for ${MEDAL_INFO[next.medal].label}${livery ? ' · unlocks a livery' : ''}`;
+  }
+  $('win-next').textContent = nextText;
+
+  const liveryBtn = $('win-livery-btn');
+  if (r.unlocked.length) {
+    liveryBtn.textContent = `🎨 New livery unlocked: ${r.unlocked.map((v) => v.name).join(', ')} — equip in Hangar`;
+    liveryBtn.style.display = '';
+  } else {
+    liveryBtn.style.display = 'none';
+  }
+
+  updateWinNoAds();
+
+  $('win-daily-btn').textContent = r.daily ? 'Normal run' : `📅 Daily: ${dailyFor().name}`;
+  $('win-board').style.display = r.daily ? 'none' : '';
+  if (r.daily) {
+    $('win-rank').textContent = `Daily best ${formatTime(r.isBest ? r.time : r.prevBest)}`;
+    $('win-gap').textContent = 'Daily runs stay on this device — not on the global board.';
+  } else {
+    $('win-rank').textContent = 'Rank …';
+    $('win-gap').textContent = '';
+    $('scoreboard-status').textContent = 'Submitting…';
+    $('scoreboard-body').replaceChildren();
+    renderBoardTabs($('win-tabs'), () => refreshWinBoard());
+  }
+  $('overlay-scoreboard').style.display = 'flex';
+}
+
+// Called once the score is submitted (normal runs).
+function winBoardReady(isWorldRecord) {
+  if (!winResult) return; // already left the win screen
+  $('wr-banner').style.display = isWorldRecord ? 'block' : 'none';
+  refreshWinBoard();
 }
 
 function hideScoreboard() {
-  document.getElementById('overlay-scoreboard').style.display = 'none';
+  $('overlay-scoreboard').style.display = 'none';
 }
 
 // --- Name entry setup ---
@@ -1094,23 +2361,39 @@ window.addEventListener('load', () => {
   const playBtn = document.getElementById('play-btn');
   const closeBtn = document.getElementById('close-scoreboard-btn');
 
+  const nameError = document.getElementById('name-error');
+  const showNameError = (msg) => {
+    nameError.textContent = msg;
+    nameError.style.display = msg ? 'block' : 'none';
+  };
+  nameInput.addEventListener('input', () => showNameError(''));
+
   function confirmName() {
     const name = nameInput.value.trim() || 'Pilot';
+    const verdict = checkCallsign(name);
+    if (!verdict.ok) {
+      track('name_rejected', { reason: verdict.reason });
+      showNameError('That callsign isn\'t allowed. Please pick another one.');
+      nameInput.focus();
+      return;
+    }
+    showNameError('');
     localStorage.setItem('starshipPlayerName', name);
+    track('name_set');
     nameOverlay.style.display = 'none';
   }
 
   playBtn.addEventListener('click', confirmName);
   nameInput.addEventListener('keydown', (e) => { if (e.code === 'Enter') confirmName(); });
 
-  document.getElementById('continue-watch-btn').addEventListener('click',    () => window._continueWatchAd?.());
-  document.getElementById('continue-restart-btn').addEventListener('click', () => window._continueRestart?.());
   // Play Again wired up in the game load listener below
 
   const saved = localStorage.getItem('starshipPlayerName');
-  if (saved) {
+  if (saved && checkCallsign(saved).ok) {
     nameOverlay.style.display = 'none';
   } else {
+    // First visit, or a callsign saved before moderation that is no longer allowed.
+    if (saved) showNameError('Your callsign isn\'t allowed any more. Please pick a new one.');
     nameInput.focus();
   }
 });
@@ -1123,42 +2406,46 @@ window.addEventListener('load', () => {
   const restartBtn = document.getElementById('pause-restart-btn');
   const usernameBtn = document.getElementById('pause-username-btn');
   const noAdsBtn = document.getElementById('pause-noads-btn');
+  const hangarBtn = document.getElementById('pause-hangar-btn');
+  const dailyBtn = document.getElementById('pause-daily-btn');
+
+  // Daily challenge entry: names today's modifier and the local best.
+  function updateDailyBtn() {
+    if (activeGame?.daily) {
+      dailyBtn.textContent = 'Leave daily challenge';
+      return;
+    }
+    const d = dailyFor();
+    const best = dailyBest(d.day);
+    dailyBtn.textContent = `📅 Daily challenge: ${d.name}${best !== null ? ` · ✓ ${formatTime(best)}` : ''}`;
+  }
+  dailyBtn.addEventListener('click', () => {
+    if (!activeGame) return;
+    pauseOverlay.style.display = 'none';
+    activeGame.setDaily(!activeGame.daily);
+  });
 
   function updateNoAdsBtn() {
     if (isAdsRemoved()) {
-      noAdsBtn.textContent = 'No Ads ✓';
+      noAdsBtn.textContent = 'Ads removed ✓';
       noAdsBtn.disabled = true;
       noAdsBtn.style.opacity = '0.5';
     } else {
-      noAdsBtn.textContent = 'No Ads $1.99';
+      noAdsBtn.textContent = removeAdsLabel(getPrice(REMOVE_ADS), ' · ');
       noAdsBtn.disabled = false;
       noAdsBtn.style.opacity = '';
     }
   }
   updateNoAdsBtn();
 
-  async function openPauseMenu() {
-    const status = document.getElementById('pause-scoreboard-status');
-    const body = document.getElementById('pause-scoreboard-body');
-    status.textContent = 'Loading scores…';
-    body.innerHTML = '';
+  const pauseBoard = () => renderBoard('pause-scoreboard-body', 'pause-scoreboard-status', 10);
+
+  function openPauseMenu() {
+    track('leaderboard_open');
+    updateDailyBtn();
+    renderBoardTabs(document.getElementById('pause-tabs'), pauseBoard);
     pauseOverlay.style.display = 'flex';
-    const scores = await getTopScores(10);
-    const playerName = localStorage.getItem('starshipPlayerName') || '';
-    if (scores.length === 0) {
-      status.textContent = 'No scores yet — be the first!';
-    } else {
-      status.textContent = '';
-      scores.forEach((entry, i) => {
-        const tr = document.createElement('tr');
-        if (entry.name === playerName) {
-          tr.classList.add('highlight');
-          window._shareRank = i + 1; // store rank for share button
-        }
-        tr.innerHTML = `<td>${i + 1}</td><td>${entry.name}</td><td>${formatTime(entry.time)}</td><td>${entry.flights ?? 1}</td>`;
-        body.appendChild(tr);
-      });
-    }
+    pauseBoard();
   }
 
   function togglePauseMenu() {
@@ -1181,12 +2468,14 @@ window.addEventListener('load', () => {
 
   // restart wired after game is created — see below
   window._pauseRestartBtn = restartBtn;
-  window._openPauseMenu = openPauseMenu;
 
   usernameBtn.addEventListener('click', () => {
     pauseOverlay.style.display = 'none';
     const nameInput = document.getElementById('player-name-input');
     nameInput.value = localStorage.getItem('starshipPlayerName') || '';
+    const nameError = document.getElementById('name-error');
+    nameError.textContent = '';
+    nameError.style.display = 'none';
     document.getElementById('overlay-name').style.display = 'flex';
     nameInput.focus();
   });
@@ -1195,22 +2484,41 @@ window.addEventListener('load', () => {
     if (isAdsRemoved()) return;
     noAdsBtn.disabled = true;
     noAdsBtn.textContent = 'Loading…';
-    const error = await purchaseRemoveAds();
-    if (error) {
-      alert(error);
-    }
+    const message = await purchaseRemoveAds();
+    if (message) showToast(message, 5000);
     // Button state updates via initPurchases onStatusChange callback on success;
     // restore it on failure so the user can try again.
     updateNoAdsBtn();
   });
 
-  // Init IAP — also silently restores any existing purchase from Google account
+  initHangar({
+    showToast,
+    // back to the screen it was opened from
+    onClose: (from) => {
+      if (from === 'win') document.getElementById('overlay-scoreboard').style.display = 'flex';
+      else openPauseMenu();
+    },
+  });
+  hangarBtn.addEventListener('click', () => {
+    pauseOverlay.style.display = 'none';
+    openHangar('pause_menu');
+  });
+
+  const updateAnalyticsDefaults = () => setAnalyticsDefaults({
+    ads_removed: isAdsRemoved() ? 1 : 0,
+    purchases_owned: ownedProducts().length,
+  });
+  // Init IAP — also silently restores any existing purchase from the store account
   initPurchases(() => {
     updateNoAdsBtn();
+    updateWinNoAds();
+    updateAnalyticsDefaults();
   });
+  updateAnalyticsDefaults();
+  track('game_open');
 });
 
-// Initialise AdMob banner (no-op in browser)
+// Initialise AdMob (interstitial + rewarded; no banner). No-op in the browser.
 initAdMob();
 
 // start game on load
@@ -1232,31 +2540,91 @@ window.addEventListener('load', () => {
   document.body.append(canvas);
 
   const game = new Game();
+  activeGame = game;
+  // dev-only test hook (screenshots); stripped from production builds
+  if (import.meta.env?.DEV) { window.__game = game; window.__input = Input; } // eslint-disable-line no-underscore-dangle
+  if (import.meta.env?.DEV) {
+    // Screenshot hooks for Bundle 6: stub a localized price, open the pre-ad
+    // screen, and force the win-screen remove-ads link on the web.
+    window.__monet = { // eslint-disable-line no-underscore-dangle
+      setPrice: (price) => __setDevPrice(REMOVE_ADS, price),
+      preAd: (rect = null) => showPreAdScreen(rect),
+      forceOffers: (on = true) => { devForceOffers = on; updateWinNoAds(); },
+    };
+  }
+  // Re-skin when the player equips something, or when ownership changes (a
+  // refund reverts to the default skin).
+  onCosmeticsChange(() => game.applyCosmetics());
+  onOwnershipChange(() => game.applyCosmetics());
 
-  // Play Again button — show interstitial after every win (skipped for ad-free users)
-  document.getElementById('close-scoreboard-btn').addEventListener('click', async () => {
+  // Leaving the win screen to fly (Fly again / daily switch): counts the win
+  // for the ad caps and may show an interstitial (skipped for ad-free users).
+  // `from` is the tapped button, so the pre-ad screen keeps its buttons away
+  // from that spot.
+  let leaving = false;
+  async function leaveWinScreen(next, from) {
+    if (leaving) return;
+    leaving = true;
+    const fromRect = from?.getBoundingClientRect?.() || null;
     hideScoreboard();
-    if (!isAdsRemoved()) {
-      adPlaying = true;
-      const adOverlay = document.getElementById('overlay-ad-loading');
-      if (adOverlay) adOverlay.style.display = 'flex';
-      await showInterstitialAd().catch(() => {});
-      if (adOverlay) adOverlay.style.display = 'none';
-      adPlaying = false;
+    winResult = null;
+    recordWin();
+    // Interstitials are capped (adpolicy.js) and come from a preloaded ad, so
+    // there is no waiting spinner. The pre-ad screen appears only when one
+    // would actually play now, which also rules out the web and buyers.
+    if (shouldShowInterstitial() && !isAdsRemoved()) {
+      const choice = await showPreAdScreen(fromRect);
+      if (choice === 'continue' && !isAdsRemoved()) {
+        adPlaying = true;
+        await showInterstitialAd().catch(() => {});
+        adPlaying = false;
+      }
     }
+    leaving = false;
     previousFrame = 0;
-    game.reset();
+    next();
+  }
+  // Fly again: quick restart in the same mode (normal or daily).
+  document.getElementById('close-scoreboard-btn').addEventListener('click', (e) => {
+    leaveWinScreen(() => game.restartRun('play_again'), e.currentTarget);
   });
+  // Switch between the daily challenge and normal runs.
+  document.getElementById('win-daily-btn').addEventListener('click', (e) => {
+    leaveWinScreen(() => game.setDaily(!game.daily), e.currentTarget);
+  });
+  // Optional in-context remove-ads link on the win screen.
+  document.getElementById('win-noads-btn').addEventListener('click', buyRemoveAdsFromWin);
+  // A livery just unlocked by a medal: open the Hangar on it. Back returns here.
+  document.getElementById('win-livery-btn').addEventListener('click', () => {
+    hideScoreboard();
+    openHangar('win', winResult?.unlocked?.[0] || null);
+  });
+
+  // Optional rewarded ad after a checkpoint resume
+  document.getElementById('crash-ad-btn').addEventListener('click', () => game.watchAdToRemovePenalty());
 
   // Share buttons
   document.getElementById('scoreboard-share-btn').addEventListener('click', shareGame);
   document.getElementById('pause-share-btn').addEventListener('click', shareGame);
 
+  // Ghost on/off (pause menu)
+  const ghostBtn = document.getElementById('pause-ghost-btn');
+  const updateGhostBtn = () => { ghostBtn.textContent = `Ghost: ${ghostsEnabled() ? 'On' : 'Off'}`; };
+  updateGhostBtn();
+  ghostBtn.addEventListener('click', () => {
+    const on = !ghostsEnabled();
+    setGhostsEnabled(on);
+    track('ghost_toggle', { on: Number(on) });
+    updateGhostBtn();
+    if (on) game.loadGhost();
+    else { game.ghost = null; game.pendingGhost = null; game.splitText = ''; }
+  });
+
   // Burger menu restart button
   if (window._pauseRestartBtn) {
     window._pauseRestartBtn.addEventListener('click', () => {
       document.getElementById('overlay-pause').style.display = 'none';
-      game.reset();
+      game.restartRun('pause_menu');
     });
   }
   // Pause/resume game loop when app is backgrounded/foregrounded (native only)
@@ -1264,13 +2632,15 @@ window.addEventListener('load', () => {
     App.addListener('appStateChange', ({ isActive }) => {
       appActive = isActive;
       if (isActive) previousFrame = 0; // reset so deltaTime doesn't spike on resume
+      else stopAllSounds(); // the loop stops, so nothing else would end the thrust loop
     });
   }
 
   // performance control/measurement
   const MAX_FRAME = 100; // ensures that physics don't break on slow devices or when tabs are switched
-  // game loop (an Immediately Invoked Function Expression that returns a function inside the `requestAnimationFrame`)
-  window.requestAnimationFrame((function main(currentFrame) {
+  // game loop. Wait (briefly, see loadFonts) for the bundled font first so
+  // the canvas HUD never draws its first frames in a fallback face.
+  const startLoop = () => window.requestAnimationFrame((function main(currentFrame) {
     if (appActive && !adPlaying) {
       if (!overlayVisible()) {
         // update (pass in `deltaTime`: the time in seconds since the last frame, restricted by an upper bound of 100ms)
@@ -1284,6 +2654,7 @@ window.addEventListener('load', () => {
     // indirect recursion
     window.requestAnimationFrame(main);
   }));
+  loadFonts().then(startLoop);
 });
 
 // Ensure the joystick is positioned correctly on window resize

@@ -7,6 +7,14 @@ const ROTATION_SPEED = 200;
 const GRAVITY_STRENGTH = 800;
 const SPACE = -20000;
 
+// Daily-challenge multipliers (see daily.js). All 1 for normal runs, so
+// normal-run physics (and leaderboard times) are unchanged.
+const NO_MODS = { gravity: 1, thrust: 1, drag: 1 };
+let mods = NO_MODS;
+export function setPhysicsMods(m) {
+  mods = { ...NO_MODS, ...(m || {}) };
+}
+
 export default class Ship extends GameObject {
   constructor(x, y, rotation, image, game) {
     super(x, y, rotation, image);
@@ -15,8 +23,8 @@ export default class Ship extends GameObject {
   }
 
   thrust(deltaTime) {
-    this.velocity.x += Math.cos(this.rotation * PI_ON_180) * THRUST_SPEED * deltaTime;
-    this.velocity.y += Math.sin(this.rotation * PI_ON_180) * THRUST_SPEED * deltaTime * (this.game.input.thrustAmplification || 1);
+    this.velocity.x += Math.cos(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * deltaTime;
+    this.velocity.y += Math.sin(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * deltaTime * (this.game.input.thrustAmplification || 1);
   }
 
   rotate(deltaTime) {
@@ -50,8 +58,8 @@ export default class Ship extends GameObject {
         // Thrust in facing direction, scaled by angular alignment with joystick:
         // thrust only fires when within 20° of joystick direction
         if (Math.abs(diff) <= 20) {
-          this.velocity.x += Math.cos(this.rotation * PI_ON_180) * THRUST_SPEED * deltaTime;
-          this.velocity.y += Math.sin(this.rotation * PI_ON_180) * THRUST_SPEED * deltaTime;
+          this.velocity.x += Math.cos(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * deltaTime;
+          this.velocity.y += Math.sin(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * deltaTime;
         }
       } else if (!this.game.input.KeyA && !this.game.input.ArrowLeft && !this.game.input.KeyD && !this.game.input.ArrowRight) {
         this.velocity.rotation = 0;
@@ -60,14 +68,15 @@ export default class Ship extends GameObject {
       if (this.game.input.Escape) {
         // force the player to release Escape to prevent self destruct on hold
         this.game.input.Escape = false;
-        this.game.explosion(this.x, this.y, 50, 500);
+        this.game.explosion(this);
         this.removeEventListener('update');
         this.game.scene.remove(this);
-        this.game.onCrash(this);
+        // self-destruct: resumes like a crash but doesn't count as a death
+        this.game.onCrash(this, { selfDestruct: true });
       }
       // if the ship hits the ground
       if (this.y > this.game.groundLevel + 50) {
-        this.game.explosion(this.x, this.y, 50, 500);
+        this.game.explosion(this);
         this.removeEventListener('update');
         this.game.scene.remove(this);
         this.game.onCrash(this);
@@ -76,7 +85,8 @@ export default class Ship extends GameObject {
       if (this.game.input.KeyR) {
         // force player to release R to prevent self destruct on hold
         this.game.input.KeyR = false;
-        this.game.reset();
+        // full restart with a short countdown; not counted as a death
+        this.game.restartRun('key_r');
       }
     }
   }
@@ -93,10 +103,10 @@ export default class Ship extends GameObject {
     while (this.rotation > 360) {
       this.rotation -= 360;
     }
-    this.velocity.x -= this.velocity.x * 0.99 * deltaTime;
-    this.velocity.y -= this.velocity.y * 0.99 * deltaTime;
+    this.velocity.x -= this.velocity.x * 0.99 * mods.drag * deltaTime;
+    this.velocity.y -= this.velocity.y * 0.99 * mods.drag * deltaTime;
     if (this.gravity) {
-      this.velocity.y += (GRAVITY_STRENGTH
+      this.velocity.y += (GRAVITY_STRENGTH * mods.gravity
         * Math.abs((Math.max(this.y, SPACE) - SPACE) / Math.abs(SPACE)))
         * deltaTime;
     }

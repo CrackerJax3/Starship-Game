@@ -1,22 +1,139 @@
 import { Capacitor } from '@capacitor/core';
+import { track } from './analytics.js';
+import { PRODUCTS, REMOVE_ADS } from './products.js';
 
-export const REMOVE_ADS_PRODUCT_ID = 'remove_ads';
-const STORAGE_KEY = 'adsRemoved';
+export const REMOVE_ADS_PRODUCT_ID = REMOVE_ADS;
 
-export function isAdsRemoved() {
-  return localStorage.getItem(STORAGE_KEY) === 'true';
+const OWNED_KEY = 'ownedProducts';
+const LEGACY_ADS_KEY = 'adsRemoved'; // pre-catalog cache; still read and written
+
+// Friendly text shown to players. Technical detail goes to the console and
+// to analytics, never to the player.
+const MSG = {
+  web: 'Purchases are only available in the mobile app for now.',
+  storeDown: 'The store isn\'t available right now. Check your connection and try again in a moment.',
+  notAvailable: 'This purchase isn\'t available right now. Please try again later.',
+  failed: 'Something went wrong with the purchase. Please try again.',
+  restored: 'Purchases restored.',
+};
+
+const NATIVE = Capacitor.isNativePlatform();
+const PLATFORM = Capacitor.getPlatform(); // 'android' | 'ios' | 'web'
+
+// Store ID for a catalog ID on this platform, or null if not sold here.
+function storeIdFor(id) {
+  return PRODUCTS[id]?.store?.[PLATFORM] || null;
+}
+// Reverse lookup: store ID -> catalog ID.
+function catalogIdFor(storeId) {
+  return Object.keys(PRODUCTS).find((id) => storeIdFor(id) === storeId) || null;
 }
 
-// Diagnostic state — lets purchaseRemoveAds report exactly what went wrong
-let _storeRef = null;           // set once store is available
-let _platformRef = null;
+// ── Ownership ────────────────────────────────────────────────────────────────
+// The store is the source of truth. localStorage is only a fast-start cache so
+// paying players never see an ad or lose their skin while the store is still
+// loading. The cache is reconciled against the store after it initialises, so
+// a refund or a hand-edited value is corrected, and a reinstall is restored
+// automatically from the player's store account.
+const _owned = new Set();
+if (NATIVE) {
+  try {
+    const cached = JSON.parse(localStorage.getItem(OWNED_KEY) || '[]');
+    if (Array.isArray(cached)) cached.filter((id) => PRODUCTS[id]).forEach((id) => _owned.add(id));
+    if (localStorage.getItem(LEGACY_ADS_KEY) === 'true') _owned.add(REMOVE_ADS);
+  } catch { /* ignore */ }
+}
+
+export function isOwned(id) {
+  return _owned.has(id);
+}
+
+export function ownedProducts() {
+  return [..._owned];
+}
+
+export function isAdsRemoved() {
+  return _owned.has(REMOVE_ADS);
+}
+
+const _listeners = new Set();
+
+// Called with no arguments whenever any ownership changes.
+export function onOwnershipChange(cb) {
+  _listeners.add(cb);
+  return () => _listeners.delete(cb);
+}
+
+function saveCache() {
+  try {
+    localStorage.setItem(OWNED_KEY, JSON.stringify([..._owned]));
+    if (_owned.has(REMOVE_ADS)) localStorage.setItem(LEGACY_ADS_KEY, 'true');
+    else localStorage.removeItem(LEGACY_ADS_KEY);
+  } catch { /* ignore */ }
+}
+
+function setOwned(id, value) {
+  if (_owned.has(id) === value) return;
+  if (value) _owned.add(id); else _owned.delete(id);
+  saveCache();
+  _listeners.forEach((cb) => { try { cb(); } catch (e) { console.warn(e); } });
+}
+
+// ── Store state (diagnostics only; never shown to players) ──────────────────
+let _store = null;
+let _storePlatform = null; // CdvPurchase.Platform value for this device
 let _storeInitialized = false;
 let _storeInitError = null;
-let _loadedProduct = null;      // set by productUpdated when offers are present
-let _productUpdatedCount = 0;   // how many times productUpdated fired (any product)
+const _loaded = new Map(); // catalog ID -> CdvPurchase product
+
+function productOwned(product) {
+  if (!product) return false;
+  return Boolean(product.owned || _store?.owned?.(product));
+}
+
+function storeProduct(id) {
+  const storeId = storeIdFor(id);
+  if (!_store || !storeId) return null;
+  return _store.get(storeId, _storePlatform) || null;
+}
+
+// Compare cached ownership with what the store says.
+// `final` is true once the store has had time to load receipts: only then do we
+// revoke, and only for products the store knows and clearly reports as not owned.
+function reconcile(final = false) {
+  if (!_store) return;
+  Object.keys(PRODUCTS).forEach((id) => {
+    const product = storeProduct(id);
+    if (!product) return;
+    if (productOwned(product)) setOwned(id, true);
+    else if (final && _storeInitialized && product.offers?.length) setOwned(id, false);
+  });
+}
+
+// Localised price string from the store (e.g. "$0.99", "0,99 €"), or null if
+// not loaded yet. Never hard-code prices in the UI: they vary by country.
+let _devPrices = null; // dev-only screenshot stub, see __setDevPrice
+export function getPrice(id) {
+  if (import.meta.env?.DEV && _devPrices?.[id]) return _devPrices[id];
+  const product = _loaded.get(id) || storeProduct(id);
+  return product?.pricing?.price || product?.offers?.[0]?.pricingPhases?.[0]?.price || null;
+}
+
+// Dev-only: stub a localized price (e.g. 'MX$39.00') for screenshots. The
+// whole body is dead code in production builds.
+export function __setDevPrice(id, price) { // eslint-disable-line no-underscore-dangle
+  if (!import.meta.env?.DEV) return;
+  _devPrices = { ..._devPrices, [id]: price };
+  _listeners.forEach((cb) => { try { cb(); } catch { /* ignore */ } });
+}
+
+export function purchasesSupported() {
+  return NATIVE;
+}
 
 export function initPurchases(onStatusChange) {
-  if (!Capacitor.isNativePlatform()) return;
+  if (onStatusChange) onOwnershipChange(onStatusChange);
+  if (!NATIVE) return;
 
   const init = () => {
     if (!window.CdvPurchase) {
@@ -24,49 +141,55 @@ export function initPurchases(onStatusChange) {
       return;
     }
     const { store, ProductType, Platform } = window.CdvPurchase;
-    _storeRef = store;
-    _platformRef = Platform;
+    _store = store;
+    _storePlatform = PLATFORM === 'ios' ? Platform.APPLE_APPSTORE : Platform.GOOGLE_PLAY;
 
-    store.register([{
-      id: REMOVE_ADS_PRODUCT_ID,
-      type: ProductType.NON_CONSUMABLE,
-      platform: Platform.GOOGLE_PLAY,
-    }]);
+    const toRegister = Object.keys(PRODUCTS)
+      .map(storeIdFor)
+      .filter(Boolean)
+      .map((storeId) => ({ id: storeId, type: ProductType.NON_CONSUMABLE, platform: _storePlatform }));
+    store.register(toRegister);
 
-    store.when()
-      .productUpdated(product => {
-        _productUpdatedCount++;
-        console.log(`IAP productUpdated: id=${product.id} state=${product.state} offers=${product.offers?.length ?? 0}`);
-        if (product.id === REMOVE_ADS_PRODUCT_ID) {
-          // Accept even if offers is empty — store the product so we can inspect it
-          _loadedProduct = product;
-        }
+    const when = store.when();
+    when
+      .productUpdated((product) => {
+        const id = catalogIdFor(product.id);
+        if (!id) return;
+        _loaded.set(id, product);
+        if (productOwned(product)) setOwned(id, true);
+        _listeners.forEach((cb) => { try { cb(); } catch { /* ignore */ } }); // price may have loaded
       })
-      .approved(transaction => transaction.verify())
-      .verified(receipt => receipt.finish())
-      .finished(transaction => {
-        if (transaction.products.some(p => p.id === REMOVE_ADS_PRODUCT_ID)) {
-          localStorage.setItem(STORAGE_KEY, 'true');
-          onStatusChange?.();
-        }
+      .approved((transaction) => transaction.verify())
+      .verified((receipt) => receipt.finish())
+      .finished((transaction) => {
+        transaction.products.forEach((p) => {
+          const id = catalogIdFor(p.id);
+          if (!id) return;
+          const firstTime = !_owned.has(id);
+          setOwned(id, true);
+          if (firstTime) track('iap_complete', { product: id });
+        });
       })
-      .error(err => {
+      .error((err) => {
         _storeInitError = `[${err.code}] ${err.message}`;
         console.warn('IAP store error:', err.code, err.message);
       });
 
-    store.initialize([Platform.GOOGLE_PLAY])
+    // Once receipts are loaded, make the cache match the store.
+    when.receiptsReady?.(() => setTimeout(() => reconcile(true), 1500));
+
+    store.initialize([_storePlatform])
       .then(() => {
         _storeInitialized = true;
-        console.log('IAP store initialized');
-        // Also try store.get() as a fallback if productUpdated didn't fire with offers
-        const p = store.get(REMOVE_ADS_PRODUCT_ID, Platform.GOOGLE_PLAY);
-        if (p && !_loadedProduct) {
-          _loadedProduct = p;
-          console.log(`IAP fallback store.get: state=${p.state} offers=${p.offers?.length ?? 0}`);
-        }
+        Object.keys(PRODUCTS).forEach((id) => {
+          const p = storeProduct(id);
+          if (p && !_loaded.has(id)) _loaded.set(id, p);
+        });
+        reconcile(false);
+        // Fallback in case receiptsReady never fires on this plugin version.
+        setTimeout(() => reconcile(true), 8000);
       })
-      .catch(e => {
+      .catch((e) => {
         _storeInitError = String(e);
         console.warn('IAP store init failed:', e);
       });
@@ -79,51 +202,91 @@ export function initPurchases(onStatusChange) {
   }
 }
 
-// Poll up to 30 s for the product to load
-function waitForProduct(ms = 30000) {
-  return new Promise(resolve => {
-    if (_loadedProduct) { resolve(_loadedProduct); return; }
+// Wait for a product to load (short so a button never feels stuck).
+function waitForProduct(id, ms = 8000) {
+  return new Promise((resolve) => {
+    const ready = () => _loaded.get(id)?.offers?.length;
+    if (ready()) { resolve(_loaded.get(id)); return; }
     const deadline = Date.now() + ms;
     const check = setInterval(() => {
-      if (_loadedProduct || Date.now() >= deadline) {
+      if (ready() || Date.now() >= deadline) {
         clearInterval(check);
-        resolve(_loadedProduct);
+        resolve(_loaded.get(id) || storeProduct(id));
       }
     }, 250);
   });
 }
 
-export async function purchaseRemoveAds() {
-  if (!Capacitor.isNativePlatform()) {
-    return 'In-app purchases are only available in the Android app.';
+// Buy a catalog product. Returns null when there is nothing to tell the player
+// (success, or they simply cancelled), otherwise a short friendly message.
+export async function purchase(id) {
+  if (!PRODUCTS[id]) return MSG.notAvailable;
+  if (!NATIVE) return MSG.web;
+  if (!storeIdFor(id)) {
+    track('iap_fail', { product: id, reason: 'not_on_platform' });
+    return MSG.notAvailable;
   }
-  if (!window.CdvPurchase) {
-    return 'Purchase plugin (CdvPurchase) not found. Try reinstalling the app.';
+  if (!window.CdvPurchase || !_store) {
+    track('iap_fail', { product: id, reason: 'plugin_missing' });
+    return MSG.storeDown;
   }
 
-  const product = await waitForProduct();
+  track('iap_start', { product: id });
+  const product = await waitForProduct(id);
+
+  // Already owned (e.g. restored just now): nothing to buy.
+  if (productOwned(product)) {
+    setOwned(id, true);
+    return null;
+  }
 
   if (!product?.offers?.length) {
-    // Build a detailed diagnostic message
-    let why = '';
-    if (_storeInitError)         why = `Store error: ${_storeInitError}`;
-    else if (!_storeInitialized) why = 'Store did not finish initializing in 10 s.';
-    else if (product) {
-      // We have a product object but no offers — inspect its state
-      why = `Product found (state: "${product.state}", offers: ${product.offers?.length ?? 0}). `
-          + 'It may still be in Draft or not yet approved in Play Console.';
-    } else {
-      why = `store.get() returned nothing after ${_productUpdatedCount} productUpdated event(s). `
-          + 'Check that the package name and product ID match exactly in Play Console.';
-    }
-    return `Cannot purchase: ${why}`;
+    const reason = _storeInitError
+      || (!_storeInitialized ? 'store_not_initialized' : `product_unavailable_state_${product?.state ?? 'none'}`);
+    console.warn('IAP unavailable:', id, reason);
+    track('iap_fail', { product: id, reason: String(reason).slice(0, 90) });
+    return _storeInitialized ? MSG.notAvailable : MSG.storeDown;
   }
 
   try {
-    const err = await _storeRef.order(product.offers[0]);
-    if (err) return `Purchase failed: ${err.message || err.code}`;
+    const err = await _store.order(product.offers[0]);
+    if (err) {
+      if (err.code === window.CdvPurchase.ErrorCode?.PAYMENT_CANCELLED) {
+        track('iap_cancel', { product: id });
+        return null; // player backed out on purpose; say nothing
+      }
+      console.warn('IAP order error:', err.code, err.message);
+      track('iap_fail', { product: id, reason: `order_${err.code}` });
+      return MSG.failed;
+    }
     return null;
   } catch (e) {
-    return `Purchase error: ${e.message}`;
+    console.warn('IAP order exception:', e);
+    track('iap_fail', { product: id, reason: 'order_exception' });
+    return MSG.failed;
+  }
+}
+
+export function purchaseRemoveAds() {
+  return purchase(REMOVE_ADS);
+}
+
+// Explicit restore. Google Play restores automatically; the App Store requires
+// a visible "Restore Purchases" button, so the UI offers one on every platform.
+export async function restorePurchases() {
+  if (!NATIVE) return MSG.web;
+  if (!_store) return MSG.storeDown;
+  track('iap_restore');
+  try {
+    const err = await _store.restorePurchases?.();
+    if (err) {
+      console.warn('IAP restore error:', err.code, err.message);
+      return MSG.failed;
+    }
+    reconcile(false);
+    return MSG.restored;
+  } catch (e) {
+    console.warn('IAP restore exception:', e);
+    return MSG.failed;
   }
 }
