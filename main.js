@@ -34,6 +34,7 @@ import { crashReason, tiltOff, CAPTURE_HALF_PX } from './crash.js';
 import { PadFx } from './launchfx.js';
 import { Plants } from './plants.js';
 import { knobCueAngle, chevronPoints } from './stick.js';
+import { LaunchGate, clearHeldInput } from './launch.js';
 import {
   initPurchases, purchaseRemoveAds, isAdsRemoved, getPrice, ownedProducts, onOwnershipChange,
   purchasesSupported, __setDevPrice,
@@ -59,7 +60,7 @@ const PAD_FLOOR_Y = GROUND_LEVEL + 215;
 const PAD_DECK_Y = GROUND_LEVEL + 150;
 const PAD_LEG_X = 42;
 const LAUNCH_COUNTDOWN_MS = 5000; // first launch of a session (player-started)
-const QUICK_COUNTDOWN_MS = 2000; // retry after a full restart (starts by itself)
+const QUICK_COUNTDOWN_MS = 2000; // retry after a full restart or a crash
 const TUTORIAL_KEY = 'tutorialDone'; // first-run controls overlay finished
 const RING_TIP_KEY = 'ringTipShown'; // one-time "aim for the glowing ring" tip shown
 const CRASH_HOLD_MS = 900; // freeze-frame after a crash, with the reason, before resuming
@@ -105,8 +106,11 @@ window.addEventListener('touchstart', () => { inputMode = 'touch'; keyboardActiv
 window.addEventListener('mousedown', () => { keyboardActive = false; });
 
 // keydown event listener (we only need the code property of the event object)
-window.addEventListener('keydown', ({ code }) => {
+window.addEventListener('keydown', ({ code, repeat }) => {
   if (overlayVisible()) return;
+  // Auto-repeat doesn't count as a press: a key cleared on a crash/restart
+  // (see clearHeldInput) stays off until it is let go and pressed again.
+  if (repeat) return;
   inputMode = 'keyboard';
   keyboardActive = true;
   Input[code] = true;
@@ -547,6 +551,8 @@ class Game {
     this.started = false; // whether or not the game has started yet
     this.launched = false; // whether or not the Starship has launched yet
     this.launchTime = null; // the time when the Starship will launch
+    this.launchGate = new LaunchGate(); // a crash restart waits for a fresh thrust press
+    this.quickRelaunch = false; // next player-started countdown is the short retry one
     this.starlinksReleased = false; // whether or not the Starlink satellites have been released
     this.won = false; // whether or not the game has been won
     this.wonAt = null; // timestamp when the game was won
@@ -837,6 +843,8 @@ class Game {
   finishCrash() {
     const { selfDestruct, inLanding } = this.crashHold;
     this.crashHold = null;
+    // Nothing held through the crash carries into the resumed/restarted run.
+    clearHeldInput(this.input);
     const { resumed, penalty } = this.doReset();
     if (!resumed) return;
 
@@ -866,7 +874,10 @@ class Game {
   // Returns { resumed: whether a checkpoint was used, penalty: whether +1s was added }.
   doReset(noPenalty = false) {
     if (!this.checkpointBoosterLanded && !this.checkpointInSpace) {
-      this.restartRun('crash');
+      // Back on the pad, waiting for the player. Auto-launching here looped
+      // forever: liftoff with no thrust drops the ship onto the pad -> crash
+      // -> restart -> countdown -> liftoff -> crash ...
+      this.restartRun('crash', { autoLaunch: false });
       return { resumed: false, penalty: false };
     }
     let waived = noPenalty;
@@ -882,13 +893,21 @@ class Game {
     return { resumed: true, penalty: !waived };
   }
 
-  // Full restart that skips "press to start" and launches after a short countdown.
-  restartRun(source) {
+  // Full restart. Player-chosen restarts (R, menus, fly again) skip "press to
+  // start" and launch after a short countdown; a crash restart (autoLaunch
+  // false) waits on the pad for a fresh thrust press, then uses the short
+  // countdown. Held input is cleared either way.
+  restartRun(source, { autoLaunch = true } = {}) {
     // A daily run that rolls past midnight UTC picks up the new day's modifier.
     if (this.daily && this.daily.day !== dayKey()) this.setDailyMods(dailyFor());
     this.reset();
-    this.started = true;
-    this.launchTime = performance.now() + QUICK_COUNTDOWN_MS;
+    clearHeldInput(this.input);
+    this.launchGate.requireRelease();
+    this.quickRelaunch = true;
+    if (autoLaunch) {
+      this.started = true;
+      this.launchTime = performance.now() + QUICK_COUNTDOWN_MS;
+    }
     track('run_restart', { source });
   }
 
@@ -1262,9 +1281,10 @@ class Game {
       if (this.won) {
         if (this.wonAt === null) this.handleWin();
       }
-    } else if (this.input.KeyW || this.input.ArrowUp || this.input.Space) {
+    } else if (this.launchGate.shouldStart(this.input)) {
+      // a fresh press (input held from the last run must be let go first)
       this.started = true;
-      this.launchTime = performance.now() + LAUNCH_COUNTDOWN_MS;
+      this.launchTime = performance.now() + (this.quickRelaunch ? QUICK_COUNTDOWN_MS : LAUNCH_COUNTDOWN_MS);
       this.launched = false;
     }
     for (let i = 0; i < this.particles.length; i += 1) {
