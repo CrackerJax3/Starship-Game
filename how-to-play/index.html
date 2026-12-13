@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+	<title>How to Play Starship Launch Game 2 – Controls, Tips &amp; FAQ</title>
+	<meta name="description" content="Controls (keyboard and touch), checkpoints, tips, medals, daily challenge, ghosts and FAQ for Starship Launch Game 2, a free browser rocket landing game.">
+	<link rel="canonical" href="https://crackerjax3.github.io/Starship-Game/how-to-play/">
+	<meta name="robots" content="index,follow,max-image-preview:large">
+	<meta name="author" content="Jackson Yuen">
+	<meta name="theme-color" content="#000000">
+	<meta name="color-scheme" content="dark">
+	<meta property="og:type" content="article">
+	<meta property="og:site_name" content="Starship Launch Game 2">
+	<meta property="og:title" content="How to Play Starship Launch Game 2 – Controls, Tips &amp; FAQ">
+	<meta property="og:description" content="Launch, reach orbit, deploy Starlink, catch the booster on the tower and land the ship: controls, tips and FAQ for the free browser rocket game.">
+	<meta property="og:url" content="https://crackerjax3.github.io/Starship-Game/how-to-play/">
+	<meta property="og:image" content="https://crackerjax3.github.io/Starship-Game/og-image.jpg">
+	<meta property="og:image:type" content="image/jpeg">
+	<meta property="og:image:width" content="1200">
+	<meta property="og:image:height" content="630">
+	<meta property="og:image:alt" content="Starship Launch Game 2: the rocket lifting off past the launch tower, with the title and an unofficial fan game notice">
+	<meta property="og:locale" content="en_US">
+	<meta name="twitter:card" content="summary_large_image">
+	<meta name="twitter:title" content="How to Play Starship Launch Game 2">
+	<meta name="twitter:description" content="Controls, checkpoints, tips and FAQ for the free browser rocket landing game.">
+	<meta name="twitter:image" content="https://crackerjax3.github.io/Starship-Game/og-image.jpg">
+	<link rel="icon" href="/favicon.ico" sizes="32x32">
+	<link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32">
+	<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+	<link rel="manifest" href="/manifest.webmanifest">
+	<script>try { if (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) document.documentElement.classList.add('native'); } catch (e) { /* web */ }</script>
+	<style>
+		@font-face { font-family: 'Rajdhani'; font-weight: 400 600; font-display: swap; src: url('/fonts/rajdhani-latin-600-normal.woff2') format('woff2'); }
+		@font-face { font-family: 'Rajdhani'; font-weight: 700; font-display: swap; src: url('/fonts/rajdhani-latin-700-normal.woff2') format('woff2'); }
+		:root { color-scheme: dark; }
+		* { box-sizing: border-box; }
+		html { background: #000; }
+		body {
+			margin: 0; color: #e8eefc; line-height: 1.55; font-size: 18px;
+			font-family: 'Rajdhani', 'Segoe UI', Roboto, sans-serif;
+			background: #000 radial-gradient(ellipse 120% 900px at 50% -120px, #1b2c55 0, #0a1226 50%, #000 100%) no-repeat;
+		}
+		a { color: #9fd0ff; text-underline-offset: 2px; }
+		a:hover, a:focus-visible { color: #fff; }
+		main, header, footer { max-width: 760px; margin: 0 auto; padding: 0 20px; }
+		header { padding-top: 28px; padding-bottom: 8px; }
+		.crumbs { font-size: 0.9em; color: rgba(255, 255, 255, 0.7); margin: 0 0 12px; }
+		h1 { font-size: 2.2em; line-height: 1.1; margin: 0 0 10px; letter-spacing: 0.5px; }
+		h2 { font-size: 1.5em; margin: 36px 0 10px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.12); }
+		h3 { font-size: 1.15em; margin: 18px 0 4px; }
+		p, ul, ol, dl { margin: 0 0 12px; }
+		li { margin-bottom: 6px; }
+		.disclaimer { color: rgba(255, 255, 255, 0.72); font-size: 0.95em; }
+		.lead { font-size: 1.12em; color: #fff; }
+		.play {
+			display: inline-block; margin: 8px 0 18px; padding: 12px 34px; border-radius: 8px;
+			font-weight: 700; font-size: 1.3em; letter-spacing: 1px; color: #fff; text-decoration: none;
+			background: #1d5fd1; border: 1px solid #6aa5ff;
+		}
+		.play:hover, .play:focus-visible { background: #2f74ec; color: #fff; }
+		figure { margin: 6px 0 12px; }
+		figure img { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.15); }
+		figcaption { font-size: 0.9em; color: rgba(255, 255, 255, 0.7); margin-top: 6px; }
+		table { border-collapse: collapse; width: 100%; margin: 0 0 12px; }
+		th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.12); vertical-align: top; }
+		th { color: #fff; font-weight: 700; }
+		kbd {
+			display: inline-block; min-width: 1.6em; padding: 0 6px; border-radius: 4px; text-align: center;
+			font-family: inherit; font-weight: 700; background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.3);
+		}
+		dt { font-weight: 700; color: #fff; margin-top: 14px; }
+		dd { margin: 2px 0 0; }
+		footer { padding-top: 24px; padding-bottom: 40px; border-top: 1px solid rgba(255, 255, 255, 0.12); margin-top: 36px; font-size: 0.95em; }
+		html.native .web-only { display: none !important; }
+	</style>
+	<script type="application/ld+json">
+	{
+		"@context": "https://schema.org",
+		"@graph": [
+			{
+				"@type": "BreadcrumbList",
+				"itemListElement": [
+					{ "@type": "ListItem", "position": 1, "name": "Starship Launch Game 2", "item": "https://crackerjax3.github.io/Starship-Game/" },
+					{ "@type": "ListItem", "position": 2, "name": "How to play", "item": "https://crackerjax3.github.io/Starship-Game/how-to-play/" }
+				]
+			},
+			{
+				"@type": "WebPage",
+				"@id": "https://crackerjax3.github.io/Starship-Game/how-to-play/#webpage",
+				"name": "How to play Starship Launch Game 2",
+				"url": "https://crackerjax3.github.io/Starship-Game/how-to-play/",
+				"description": "Controls, checkpoints, tips, medals, daily challenge, ghosts and FAQ for Starship Launch Game 2, a free browser rocket landing game.",
+				"inLanguage": "en",
+				"isPartOf": { "@type": "WebSite", "name": "Starship Launch Game 2", "url": "https://crackerjax3.github.io/Starship-Game/" },
+				"about": { "@type": "VideoGame", "name": "Starship Launch Game 2", "url": "https://crackerjax3.github.io/Starship-Game/" },
+				"primaryImageOfPage": "https://crackerjax3.github.io/Starship-Game/og-image.jpg",
+				"author": { "@type": "Person", "name": "Jackson Yuen", "url": "https://jaxyuen.com/" }
+			},
+			{
+				"@type": "FAQPage",
+				"mainEntity": [
+					{ "@type": "Question", "name": "Is Starship Launch Game 2 free?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. It is free to play in your web browser and free to download on Android. The Android app has ads, plus optional one-time purchases to remove ads or unlock cosmetic liveries." } },
+					{ "@type": "Question", "name": "Is it an official SpaceX game?", "acceptedAnswer": { "@type": "Answer", "text": "No. It is an unofficial fan game and is not affiliated with SpaceX." } },
+					{ "@type": "Question", "name": "Does it work on mobile?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. In a phone or tablet browser you fly with an on-screen stick, and there is also an Android app on Google Play." } },
+					{ "@type": "Question", "name": "Is there an Android app?", "acceptedAnswer": { "@type": "Answer", "text": "Yes, Starship Launch Game 2 is on Google Play: https://play.google.com/store/apps/details?id=com.crackerjax3.starshiplander" } },
+					{ "@type": "Question", "name": "Who made it?", "acceptedAnswer": { "@type": "Answer", "text": "Jackson Yuen (Jax Yuen), published by SUBOTIX LLC. More of his work is at https://jaxyuen.com/" } },
+					{ "@type": "Question", "name": "How do I get on the leaderboard?", "acceptedAnswer": { "@type": "Answer", "text": "Enter a callsign on the start screen, then finish a normal (non-daily) run by landing both the booster and the ship. Your time, including any crash penalties, is submitted to the global leaderboard, which has Today, Week and All-time tabs." } }
+				]
+			}
+		]
+	}
+	</script>
+</head>
+
+<body>
+	<header>
+		<nav class="crumbs" aria-label="Breadcrumb"><a href="../">Starship Launch Game 2</a> › How to play</nav>
+		<h1>How to play Starship Launch Game 2</h1>
+		<p class="disclaimer">Unofficial fan game. Not affiliated with SpaceX.</p>
+		<a class="play" href="../">▶ Play now – free</a>
+	</header>
+
+	<main>
+		<p class="lead">Starship Launch Game 2 is a free arcade rocket game you play right in your browser. Launch Starship from the pad, reach orbit, deploy a batch of Starlink satellites, fly the booster back to be caught on the launch tower, then bring the ship home too, all against the clock.</p>
+		<figure>
+			<img src="/images/screenshot-liftoff.jpg" width="960" height="504" loading="lazy" decoding="async" alt="In-game screenshot: the rocket lifting off past the launch tower, with steam at the pad and the mission timer at the top">
+			<figcaption>Liftoff: the stack climbing past the tower half a second after launch.</figcaption>
+		</figure>
+
+		<h2 id="controls">Controls</h2>
+		<h3>Keyboard</h3>
+		<table>
+			<thead><tr><th scope="col">Key</th><th scope="col">Action</th></tr></thead>
+			<tbody>
+				<tr><td><kbd>W</kbd> / <kbd>↑</kbd> / <kbd>Space</kbd></td><td>Fire the engine (thrust). Pressing it on the pad starts the countdown.</td></tr>
+				<tr><td><kbd>A</kbd> / <kbd>←</kbd></td><td>Rotate left</td></tr>
+				<tr><td><kbd>D</kbd> / <kbd>→</kbd></td><td>Rotate right</td></tr>
+				<tr><td><kbd>R</kbd></td><td>Restart the run (with a short countdown)</td></tr>
+				<tr><td><kbd>Esc</kbd></td><td>Self-destruct: go back to your last checkpoint</td></tr>
+			</tbody>
+		</table>
+		<p>The menu button (top right) pauses the game and opens the leaderboard, the daily challenge, the Hangar, the ghost toggle and your callsign.</p>
+		<h3>Touch (phones and tablets)</h3>
+		<ul>
+			<li>Fly with the on-screen stick near the bottom of the screen. Push it up to start the countdown.</li>
+			<li>Point the stick where you want the nose to face. The vehicle turns toward it, and the engine fires only when the nose is within about 20° of the stick's direction.</li>
+			<li>Let go to cut the engine. You can also drag the stick with a mouse on a computer.</li>
+		</ul>
+
+		<h2 id="goal">Goal and checkpoints</h2>
+		<ol>
+			<li><strong>Launch.</strong> Start the countdown (5 seconds on your first launch, 2 seconds on retries). The mission clock starts at liftoff.</li>
+			<li><strong>Get to orbit.</strong> Climb to space; the screen shows how many km you still have to go.</li>
+			<li><strong>Move into position.</strong> Steer to the marked target point in orbit. Once you are there, stage separation happens on its own.</li>
+			<li><strong>Deploy Starlink.</strong> The ship releases its Starlink satellites automatically. <em>Checkpoint saved.</em></li>
+			<li><strong>Catch the booster.</strong> You now fly the booster: bring it back down to the launch tower, roughly upright, to be caught. <em>“Booster caught – checkpoint saved.”</em></li>
+			<li><strong>Land the ship.</strong> Finally fly the upper stage back to the tower and set it down on top of the booster. Mission success!</li>
+		</ol>
+		<p>If you crash after a checkpoint you go back to it with a <strong>+1 second</strong> time penalty. Crash before the first checkpoint and the run restarts from the pad.</p>
+
+		<h2 id="tips">Tips</h2>
+		<ul>
+			<li><strong>Keep the nose up on the way up.</strong> If you tip over on ascent you lose height and fall back to the ground.</li>
+			<li><strong>Gravity fades as you climb</strong> and is gone in space, so short burns go a long way up there. Air drag slows you down everywhere.</li>
+			<li><strong>Aim for the glowing ring.</strong> To catch a vehicle you need to be within about 1 km of the catch point and no more than 50° from upright.</li>
+			<li><strong>Flip early.</strong> On the way down, below 20 km, the game prompts you to turn upright. Start the flip before you reach the tower.</li>
+			<li><strong>On touch, point and wait.</strong> The engine won't fire until the nose has turned to within about 20° of the stick, so give the vehicle a moment to rotate.</li>
+			<li><strong>Don't panic after a crash.</strong> Checkpoints keep your progress; each resume costs only one second.</li>
+			<li><strong>Use the ghost.</strong> Split times at the Starlink and booster checkpoints tell you whether you are ahead of or behind the ghost.</li>
+			<li><strong>Try different days.</strong> The daily challenge changes gravity, thrust or drag, which is a good way to learn how the vehicles handle.</li>
+		</ul>
+
+		<h2 id="medals">Medals</h2>
+		<p>Every completed landing earns a medal based on your final time (penalties included):</p>
+		<ul>
+			<li>🥇 <strong>Gold</strong>: under 1:10</li>
+			<li>🥈 <strong>Silver</strong>: under 1:30</li>
+			<li>🥉 <strong>Bronze</strong>: any completed landing</li>
+		</ul>
+		<p>Your best medal from normal runs is saved on your device and unlocks free medal liveries in the Hangar: a Silver Medal booster and a Gold Medal ship.</p>
+
+		<h2 id="leaderboard">Global leaderboard</h2>
+		<p>Enter a callsign on the start screen and finish a normal run to post your time to the global leaderboard. It shows each player's best time and number of flights, with <strong>Today</strong>, <strong>Week</strong> and <strong>All-time</strong> tabs. Open it any time from the menu.</p>
+
+		<h2 id="daily">Daily challenge</h2>
+		<p>Each day (UTC) has one physics twist, the same for everyone: low or heavy gravity, hot or weak engines, or thick or thin air. Start it from the menu. Your daily best is kept on your device; daily runs don't go to the global leaderboard.</p>
+
+		<h2 id="ghost">Ghost replay</h2>
+		<p>Race a translucent replay of a real flight: usually the player one place above you on the leaderboard, or your own best run. The ghost is on by default and can be switched off in the menu.</p>
+
+		<h2 id="hangar">Hangar and liveries</h2>
+		<p>The Hangar lets you change the look of the ship, the booster and the Starlink payload. Liveries are purely cosmetic and never change how anything flies, so leaderboard times stay fair. The default looks and the medal liveries are free; other liveries are optional purchases in the Android app.</p>
+
+		<h2 id="android">Android app</h2>
+		<p>The same game is on Android. It is free with ads, and offers an optional one-time purchase to remove ads plus optional livery purchases.</p>
+		<p class="web-only"><a href="https://play.google.com/store/apps/details?id=com.crackerjax3.starshiplander" target="_blank" rel="noopener">Get Starship Launch Game 2 on Google Play</a></p>
+
+		<h2 id="faq">FAQ</h2>
+		<dl>
+			<dt>Is it free?</dt>
+			<dd>Yes. It's free to play in your browser and free to download on Android. The Android app has ads, plus optional one-time purchases to remove ads or unlock cosmetic liveries.</dd>
+			<dt>Is it official?</dt>
+			<dd>No. It's an unofficial fan game and is not affiliated with SpaceX.</dd>
+			<dt>Does it work on mobile?</dt>
+			<dd>Yes. In a phone or tablet browser you fly with the on-screen stick, and there's an Android app too.</dd>
+			<dt>Is there an Android app?</dt>
+			<dd>Yes<span class="web-only">: <a href="https://play.google.com/store/apps/details?id=com.crackerjax3.starshiplander" target="_blank" rel="noopener">Starship Launch Game 2 on Google Play</a></span>.</dd>
+			<dt>Who made it?</dt>
+			<dd>Jackson Yuen (Jax Yuen), published by SUBOTIX LLC. See more at <a href="https://jaxyuen.com/" target="_blank" rel="noopener">jaxyuen.com</a> and on <a href="https://github.com/CrackerJax3" target="_blank" rel="noopener">GitHub</a>.</dd>
+			<dt>How do I get on the leaderboard?</dt>
+			<dd>Enter a callsign on the start screen, then finish a normal (non-daily) run by landing both the booster and the ship. Your time, including any crash penalties, goes to the global leaderboard.</dd>
+		</dl>
+
+		<a class="play" href="../">▶ Play now – free</a>
+	</main>
+
+	<footer>
+		<p>Made by <a href="https://jaxyuen.com/" target="_blank" rel="noopener">Jackson Yuen</a> · <a href="https://github.com/CrackerJax3" target="_blank" rel="noopener">GitHub</a><span class="web-only"> · <a href="https://play.google.com/store/apps/details?id=com.crackerjax3.starshiplander" target="_blank" rel="noopener">Google Play</a></span></p>
+		<p class="disclaimer">Unofficial fan game. Not affiliated with SpaceX.</p>
+	</footer>
+</body>
+
+</html>

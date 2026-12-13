@@ -76,7 +76,12 @@ function setFlag(key) {
 }
 
 const canvas = document.createElement('canvas');
+canvas.setAttribute('role', 'img');
+canvas.setAttribute('aria-label', 'Starship Launch Game 2 game screen');
 const ctx = canvas.getContext('2d');
+// Native app: hide web-only links (e.g. the Play store link). index.html's
+// inline script normally sets this first; this is the fallback.
+if (Capacitor.isNativePlatform()) document.documentElement.classList.add('native');
 let dpr = window.devicePixelRatio || 1;
 let appActive = true;    // false when app is backgrounded
 let adPlaying = false;   // true while a full-screen ad is showing
