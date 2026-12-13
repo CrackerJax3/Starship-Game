@@ -1,0 +1,18 @@
+{
+  "name": "Starship Launch Game 2",
+  "short_name": "Starship Launch 2",
+  "description": "Free rocket landing game: launch Starship to orbit, deploy Starlink, catch the booster on the tower and land the ship. Unofficial fan game, not affiliated with SpaceX.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "lang": "en",
+  "categories": ["games"],
+  "icons": [
+    { "src": "favicon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "favicon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
