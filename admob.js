@@ -8,19 +8,19 @@ import { Capacitor } from '@capacitor/core';
 import { isAdsRemoved } from './inapppurchase.js';
 import { track, setAnalyticsEnabled } from './analytics.js';
 import { interstitialAllowed, rewardedGapOk } from './adpolicy.js';
+import { adIdsFor } from './adids.js';
 
-// ─── Real AdMob IDs ───────────────────────────────────────────────────────────
-const ADMOB_APP_ID       = 'ca-app-pub-8274273901549014~1769131441'; // eslint-disable-line no-unused-vars
-const INTERSTITIAL_AD_ID = 'ca-app-pub-8274273901549014/3745588362';
-const REWARDED_AD_ID     = 'ca-app-pub-8274273901549014/7407103952';
-// ─────────────────────────────────────────────────────────────────────────────
-
-// Google's official test IDs — safe during development
-const TEST_INTERSTITIAL_ID = 'ca-app-pub-3940256099942544/1033173712';
-const TEST_REWARDED_ID     = 'ca-app-pub-3940256099942544/5224354917';
+// ─── AdMob IDs ────────────────────────────────────────────────────────────────
+// Per-platform IDs live in adids.js. Android uses the real IDs; iOS still uses
+// PLACEHOLDER (Google test) IDs until the iOS app exists in AdMob.
+const PLATFORM = Capacitor.getPlatform(); // 'android' | 'ios' | 'web'
 
 // Flip to true while developing so you never click your own live ads
 const USE_TEST_ADS = false;
+
+const AD_IDS = adIdsFor(PLATFORM, USE_TEST_ADS);
+const INTERSTITIAL_AD_ID = AD_IDS?.interstitial;
+const REWARDED_AD_ID = AD_IDS?.rewarded;
 
 // ─── Ad frequency policy ─────────────────────────────────────────────────────
 // The caps themselves live in adpolicy.js (pure, unit tested):
@@ -65,7 +65,7 @@ async function loadInterstitial() {
   interLoading = true;
   try {
     await AdMob.prepareInterstitial({
-      adId: USE_TEST_ADS ? TEST_INTERSTITIAL_ID : INTERSTITIAL_AD_ID,
+      adId: INTERSTITIAL_AD_ID,
       isTesting: USE_TEST_ADS,
     });
     interReady = true;
@@ -92,7 +92,7 @@ async function loadRewarded() {
   rewardLoading = true;
   try {
     await AdMob.prepareRewardVideoAd({
-      adId: USE_TEST_ADS ? TEST_REWARDED_ID : REWARDED_AD_ID,
+      adId: REWARDED_AD_ID,
       isTesting: USE_TEST_ADS,
     });
     rewardReady = true;
@@ -154,9 +154,43 @@ function registerListeners() {
   AdMob.addListener(RewardAdPluginEvents.FailedToLoad, onRewardedLoadFailed);
 }
 
+// ─── App Tracking Transparency (iOS only) ────────────────────────────────────
+// Asked once, before AdMob initialises, so the very first ad request already
+// knows whether the IDFA may be used. The prompt only appears while the app is
+// active, so wait until the page is visible. A refusal is fine: ads still run,
+// just not personalised. NSUserTrackingUsageDescription is in Info.plist.
+function whenVisible() {
+  if (document.visibilityState === 'visible') return Promise.resolve();
+  return new Promise((resolve) => {
+    const on = () => {
+      if (document.visibilityState !== 'visible') return;
+      document.removeEventListener('visibilitychange', on);
+      resolve();
+    };
+    document.addEventListener('visibilitychange', on);
+  });
+}
+
+async function requestTrackingIfNeeded() {
+  if (PLATFORM !== 'ios') return;
+  try {
+    const { status } = await AdMob.trackingAuthorizationStatus();
+    if (status === 'notDetermined') {
+      await whenVisible();
+      await AdMob.requestTrackingAuthorization();
+    }
+    const after = await AdMob.trackingAuthorizationStatus();
+    track('att_status', { status: String(after?.status ?? 'unknown') });
+  } catch (e) {
+    console.warn('ATT request failed (non-fatal):', e);
+  }
+}
+
 // ─── Initialise ──────────────────────────────────────────────────────────────
 export async function initAdMob() {
-  if (!Capacitor.isNativePlatform()) return;
+  if (!Capacitor.isNativePlatform() || !AD_IDS) return;
+
+  await requestTrackingIfNeeded();
 
   try {
     await AdMob.initialize({
