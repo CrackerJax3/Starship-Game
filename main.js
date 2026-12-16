@@ -87,16 +87,17 @@ if (Capacitor.isNativePlatform()) document.documentElement.classList.add('native
 let dpr = canvasDpr();
 let appActive = true;    // false when app is backgrounded
 let adPlaying = false;   // true while a full-screen ad is showing
+let atmosGradUnit = null; // Earth's glow, see Render
 let previousFrame = 0;   // last rAF timestamp — hoisted so ads can reset it
 
 // object to store all input
 const Input = {};
+// Looked up once: this runs several times a frame and on every touch move.
+const OVERLAY_IDS = ['overlay-name', 'overlay-scoreboard', 'overlay-pause', 'overlay-hangar', 'overlay-preads'];
+let overlayEls = null;
 function overlayVisible() {
-  return document.getElementById('overlay-name').style.display !== 'none'
-    || document.getElementById('overlay-scoreboard').style.display !== 'none'
-    || document.getElementById('overlay-pause').style.display !== 'none'
-    || document.getElementById('overlay-hangar').style.display !== 'none'
-    || document.getElementById('overlay-preads').style.display !== 'none';
+  if (!overlayEls || overlayEls.some((el) => !el)) overlayEls = OVERLAY_IDS.map((id) => document.getElementById(id));
+  return overlayEls.some((el) => el && el.style.display !== 'none');
 }
 
 function vibrate(pattern) {
@@ -1730,14 +1731,23 @@ class Game {
       // Atmosphere glow — fades in as the ship enters space
       const atmosAlpha = Math.min(scale / 1.2, 1);
       const atmosOuter = earthR * 1.28;
-      const atmosGrad = ctx.createRadialGradient(earthCX, earthCY, earthR * 0.88, earthCX, earthCY, atmosOuter);
-      atmosGrad.addColorStop(0, `rgba(100, 180, 255, ${0.55 * atmosAlpha})`);
-      atmosGrad.addColorStop(0.45, `rgba(60, 140, 255, ${0.22 * atmosAlpha})`);
-      atmosGrad.addColorStop(1, `rgba(20, 80, 200, 0)`);
-      ctx.fillStyle = atmosGrad;
+      // one unit-radius gradient, made once and scaled into place (a new
+      // gradient every frame is slow in Safari's canvas)
+      if (!atmosGradUnit) {
+        atmosGradUnit = ctx.createRadialGradient(0, 0, 0.88, 0, 0, 1.28);
+        atmosGradUnit.addColorStop(0, 'rgba(100, 180, 255, 0.55)');
+        atmosGradUnit.addColorStop(0.45, 'rgba(60, 140, 255, 0.22)');
+        atmosGradUnit.addColorStop(1, 'rgba(20, 80, 200, 0)');
+      }
+      ctx.save();
+      ctx.translate(earthCX, earthCY);
+      ctx.scale(earthR, earthR);
+      ctx.globalAlpha = atmosAlpha;
+      ctx.fillStyle = atmosGradUnit;
       ctx.beginPath();
-      ctx.arc(earthCX, earthCY, atmosOuter, 0, Math.PI * 2);
+      ctx.arc(0, 0, atmosOuter / earthR, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
       // Earth
       ctx.drawImage(Images.earth, earthX, earthY, earthW, earthW);
     }

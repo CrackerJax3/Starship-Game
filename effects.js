@@ -671,14 +671,21 @@ export function renderSun(ctx, W, H, shipY) {
 }
 
 // Sky: vertical gradient with horizon haze, darkening to black in space.
+// The gradient is rebuilt only when its colours or the screen height change
+// (making a new gradient every frame is slow in Safari's canvas).
+let skyCache = { key: '', grad: null };
 export function renderSky(ctx, W, H, shipY) {
   const s = Math.min(1, Math.max(0, -shipY / 20000)); // 0 ground → 1 space
   const mix = (a, b, k) => Math.round(a + (b - a) * k);
   const top = [mix(52, 0, s ** 0.8), mix(110, 0, s ** 0.8), mix(222, 6, s ** 0.8)];
   const bot = [mix(176, 2, s ** 0.6), mix(214, 4, s ** 0.6), mix(255, 14, s ** 0.6)];
-  const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, `rgb(${top})`);
-  g.addColorStop(1, `rgb(${bot})`);
-  ctx.fillStyle = g;
+  const key = `${H}|${top}|${bot}`;
+  if (skyCache.key !== key || skyCache.ctx !== ctx) {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, `rgb(${top})`);
+    g.addColorStop(1, `rgb(${bot})`);
+    skyCache = { key, grad: g, ctx };
+  }
+  ctx.fillStyle = skyCache.grad;
   ctx.fillRect(0, 0, W, H);
 }
