@@ -23,9 +23,9 @@ on:
         type: boolean
         default: false
       release_action:
-        description: "App Store release (no build): preflight = report only, submit = put the build on version and submit for review, iaps = submit the in-app purchases"
+        description: "App Store release (no build): preflight = report only, submit = put the build on version and submit for review, iaps = submit the in-app purchases, resubmit = pull from review and resubmit with the in-app purchases"
         type: choice
-        options: [none, preflight, submit, iaps]
+        options: [none, preflight, submit, iaps, resubmit]
         default: none
       release_build:
         description: Build number to put on the App Store version (with release_action)

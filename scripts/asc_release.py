@@ -86,9 +86,81 @@ def review_iaps(app):
             print("  raw: " + json.dumps(resp)[:1500])
 
 
+def resubmit(app, want):
+    """Take the version out of review, then submit it again with the in-app purchases in the same
+    submission (Apple needs the first non-consumable to go in with an app version)."""
+    subs = get(f"/reviewSubmissions?filter[app]={app}&filter[platform]=IOS&fields[reviewSubmissions]=state").get("data", [])
+    for s in subs:
+        print(f"reviewSubmission {s['id']}: state={s['attributes']['state']}")
+    active = [s for s in subs if s["attributes"]["state"] in ("WAITING_FOR_REVIEW", "UNRESOLVED_ISSUES")]
+    for s in active:
+        code, resp = call("PATCH", f"/reviewSubmissions/{s['id']}", {"data": {
+            "type": "reviewSubmissions", "id": s["id"], "attributes": {"canceled": True}}})
+        print(f"cancel reviewSubmission {s['id']} -> HTTP {code}" + ("" if code < 400 else f": {errors(resp)}"))
+        if code >= 400:
+            sys.exit(1)
+    # wait for the version to become editable again
+    version = None
+    for attempt in range(40):
+        vs = get(f"/apps/{app}/appStoreVersions?filter[platform]=IOS&fields[appStoreVersions]=versionString,appStoreState").get("data", [])
+        version = next((v for v in vs if v["attributes"]["appStoreState"] in EDITABLE), None)
+        states = [s["attributes"]["state"] for s in get(f"/reviewSubmissions?filter[app]={app}&filter[platform]=IOS&fields[reviewSubmissions]=state").get("data", [])]
+        print(f"wait {attempt}: versions={[v['attributes']['appStoreState'] for v in vs]} submissions={states}")
+        if version and "CANCELING" not in states:
+            break
+        time.sleep(15)
+    if not version:
+        print("STOP: version did not become editable")
+        sys.exit(1)
+    build = get(f"/builds?filter[app]={app}&filter[version]={want}&fields[builds]=version,processingState").get("data", [None])[0]
+    code, resp = call("PATCH", f"/appStoreVersions/{version['id']}", {"data": {
+        "type": "appStoreVersions", "id": version["id"],
+        "attributes": {"releaseType": "AFTER_APPROVAL"},
+        "relationships": {"build": {"data": {"type": "builds", "id": build["id"]}}}}})
+    print(f"set build {want} + AFTER_APPROVAL -> HTTP {code}" + ("" if code < 400 else f": {errors(resp)}"))
+    subs = get(f"/reviewSubmissions?filter[app]={app}&filter[platform]=IOS&fields[reviewSubmissions]=state").get("data", [])
+    sub = next((s for s in subs if s["attributes"]["state"] == "READY_FOR_REVIEW"), None)
+    if not sub:
+        code, resp = call("POST", "/reviewSubmissions", {"data": {
+            "type": "reviewSubmissions", "attributes": {"platform": "IOS"},
+            "relationships": {"app": {"data": {"type": "apps", "id": app}}}}})
+        print(f"create reviewSubmission -> HTTP {code}" + ("" if code < 400 else f": {errors(resp)}"))
+        if code >= 400:
+            sys.exit(1)
+        sub = resp["data"]
+    code, resp = call("POST", "/reviewSubmissionItems", {"data": {
+        "type": "reviewSubmissionItems",
+        "relationships": {
+            "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": sub["id"]}},
+            "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version["id"]}}}}})
+    print(f"add version to reviewSubmission -> HTTP {code}" + ("" if code < 400 else f": {errors(resp)}"))
+    iap_ok = 0
+    iaps = get(f"/apps/{app}/inAppPurchasesV2?limit=50&fields[inAppPurchases]=productId,state").get("data", [])
+    for i in iaps:
+        if i["attributes"]["state"] != "READY_TO_SUBMIT":
+            continue
+        code, resp = call("POST", "/inAppPurchaseSubmissions", {"data": {
+            "type": "inAppPurchaseSubmissions",
+            "relationships": {"inAppPurchaseV2": {"data": {"type": "inAppPurchases", "id": i["id"]}}}}})
+        iap_ok += code < 400
+        print(f"submit iap {i['attributes']['productId']} -> HTTP {code}" + ("" if code < 400 else f": {errors(resp)}"))
+    items = get(f"/reviewSubmissions/{sub['id']}/items").get("data", [])
+    print(f"reviewSubmission items: {len(items)} {[list((it.get('relationships') or {}).keys()) for it in items][:2]}")
+    code, resp = call("PATCH", f"/reviewSubmissions/{sub['id']}", {"data": {
+        "type": "reviewSubmissions", "id": sub["id"], "attributes": {"submitted": True}}})
+    print(f"submit for review -> HTTP {code}" + ("" if code < 400 else f": {errors(resp)}"))
+    if code >= 400:
+        sys.exit(1)
+    print(f"RESUBMITTED: state={resp.get('data', {}).get('attributes', {}).get('state')} iaps_accepted={iap_ok}")
+    for i in get(f"/apps/{app}/inAppPurchasesV2?limit=50&fields[inAppPurchases]=productId,state").get("data", []):
+        print(f"iap {i['attributes']['productId']}: state={i['attributes']['state']}")
+
+
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "iaps":
         return review_iaps(os.environ["ASC_APP_ID"])
+    if len(sys.argv) == 3 and sys.argv[1] == "resubmit":
+        return resubmit(os.environ["ASC_APP_ID"], sys.argv[2])
     if len(sys.argv) != 3 or sys.argv[1] not in ("preflight", "submit"):
         sys.exit(__doc__)
     mode, want = sys.argv[1], sys.argv[2]
