@@ -1,10 +1,8 @@
 name: iOS build → TestFlight
 
 # The only place iOS builds happen (there is no Mac in this project).
-# Runs on every push to the ios/app-store branch, and by hand from
-# Actions → "iOS build → TestFlight" → Run workflow once this file is on the
-# default branch. If the secrets below aren't set yet, a push run skips the
-# build instead of failing; a manual run stops with a clear error.
+# Manual only: Actions → "iOS build → TestFlight" → Run workflow (once this
+# file is on the default branch). It never runs on a push.
 #
 # Required repository secrets (Settings → Secrets and variables → Actions):
 #   ASC_KEY_ID      App Store Connect API key ID (e.g. ABC123XYZ9)
@@ -14,9 +12,6 @@ name: iOS build → TestFlight
 # See docs/IOS_RELEASE.md.
 
 on:
-  push:
-    branches:
-      - ios/app-store
   workflow_dispatch:
     inputs:
       upload_to_testflight:
@@ -187,7 +182,7 @@ jobs:
           retention-days: 30
 
       - name: Upload to TestFlight
-        if: ${{ github.event_name == 'push' || inputs.upload_to_testflight }}
+        if: ${{ inputs.upload_to_testflight }}
         run: |
           xcrun altool --upload-app \
             --type ios \

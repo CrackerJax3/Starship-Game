@@ -56,11 +56,8 @@ Actions (`.github/workflows/ios-testflight.yml`). Never run `xcodebuild` or
 
 ## Running the workflow
 
-It runs on its own on every push to the `ios/app-store` branch (and uploads to TestFlight).
-Until the four secrets below exist, a push run just skips the build. After adding them,
-open the latest run under **Actions** → **iOS build → TestFlight** and press **Re-run all jobs**.
-
-Once this file is on the default branch, it can also be started by hand:
+It is manual only and never runs on a push. Once this file is on the default branch
+(and the four secrets below exist), start it by hand:
 GitHub → **Actions** → **iOS build → TestFlight** → **Run workflow** (pick the branch).
 `upload_to_testflight` (default on) uploads the IPA to App Store Connect; turn it off to
 only build a signed IPA (downloadable as a workflow artifact).
