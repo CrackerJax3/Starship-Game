@@ -66,7 +66,7 @@ def get(path):
     return resp
 
 
-def iaps(app):
+def review_iaps(app):
     """Show each in-app purchase's review details and try to submit it (no other change)."""
     for i in get(f"/apps/{app}/inAppPurchasesV2?limit=50&fields[inAppPurchases]=productId,state,reviewNote").get("data", []):
         pid, iid = i["attributes"]["productId"], i["id"]
@@ -88,7 +88,7 @@ def iaps(app):
 
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "iaps":
-        return iaps(os.environ["ASC_APP_ID"])
+        return review_iaps(os.environ["ASC_APP_ID"])
     if len(sys.argv) != 3 or sys.argv[1] not in ("preflight", "submit"):
         sys.exit(__doc__)
     mode, want = sys.argv[1], sys.argv[2]
