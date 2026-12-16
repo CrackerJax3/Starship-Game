@@ -75,9 +75,10 @@ jobs:
   ios:
     needs: secrets
     if: needs.secrets.outputs.ready == 'true' && !inputs.status_only
-    # macOS arm64 runners were out of capacity on Dec 16 (two runs never started);
-    # the Intel pool has the same Xcode via setup-xcode latest-stable.
-    runs-on: macos-15-intel
+    # Stay on arm64: Intel runner VMs share one machine identity, so automatic
+    # signing on a second Intel run finds the first run's development
+    # certificate without its private key and the archive fails.
+    runs-on: macos-latest
     timeout-minutes: 60
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
