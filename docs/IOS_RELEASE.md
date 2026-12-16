@@ -6,7 +6,8 @@ Android/Play build:
 | | Value |
 |---|---|
 | Bundle ID | `com.crackerjax3.starshiplander` |
-| Display name | Starship Launch Game 2 |
+| Display name (under the icon) | Booster Catch |
+| App Store name / subtitle | Booster Catch / Rocket Launch & Landing (the name field allows 30 characters) |
 | Version (`MARKETING_VERSION`) | 2.0.1 |
 | Build (`CURRENT_PROJECT_VERSION`) | 1 in the repo; CI sets it to the workflow run number |
 | Devices | iPhone only (iOS 15+); iPads can still install it and run it in iPhone mode |
@@ -177,11 +178,10 @@ TestFlight, or render the web build at those sizes in a browser. Remember the
 production-leaderboard caveat: a scripted win posts a real score.
 
 ### 9. Review risks
-- **Name / trademark (Guideline 5.2.1)**: "Starship" in the title/icon/keywords may be
-  rejected as using SpaceX's intellectual property, even with a disclaimer. If that
-  happens, the neutral fallback title is **"Booster Catch: Rocket Launch & Landing"**
-  (only the App Store name and `CFBundleDisplayName` in `Info.plist` need to change; the
-  bundle ID stays). Avoid "SpaceX" in keywords.
+- **Name / trademark (Guideline 5.2.1)**: to avoid a rejection for using SpaceX's
+  "Starship" trademark, the iOS app ships as **Booster Catch** (subtitle "Rocket Launch &
+  Landing"). Keep "Starship" and "SpaceX" out of the App Store name, subtitle and keywords.
+  The bundle ID stays `com.crackerjax3.starshiplander` (users never see it).
 - The **"Unofficial fan game. Not affiliated with SpaceX."** disclaimer must stay in the
   game (name screen, pause menu, noscript) and should also be in the App Store description.
 - The Guideline 3.1.1 "Restore Purchases" requirement is covered (Hangar + pause menu).
