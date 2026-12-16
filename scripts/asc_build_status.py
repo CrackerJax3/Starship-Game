@@ -39,7 +39,7 @@ for b in builds.get("data", []):
           f"expired={a.get('expired')} usesNonExemptEncryption={a.get('usesNonExemptEncryption')}")
     d = get(f"/builds/{b['id']}/buildBetaDetail").get("data", {}).get("attributes", {})
     print(f"   internal={d.get('internalBuildState')} external={d.get('externalBuildState')} autoNotify={d.get('autoNotifyEnabled')}")
-    groups = get(f"/builds/{b['id']}/betaGroups?fields[betaGroups]=name,isInternalGroup").get("data", [])
+    groups = get(f"/betaGroups?filter[builds]={b['id']}&fields[betaGroups]=name,isInternalGroup").get("data", [])
     print("   groups=" + ", ".join(f"{g['attributes']['name']}(internal={g['attributes']['isInternalGroup']})" for g in groups))
 if not builds.get("data"):
     sys.exit("no builds returned")
