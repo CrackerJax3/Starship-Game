@@ -1,92 +1,91 @@
 // ─── Sound manager ────────────────────────────────────────────────────────────
 
 // Audio lives in public/sounds/. Vite copies public/ to the build root, so the
-// built game (web dist/ and the Android app, webDir "dist") serves it at
+// built game (web dist/ and the Android/iOS apps, webDir "dist") serves it at
 // ./sounds/. If the raw repository is served instead of the build (this is
 // what made the web version silent: every ./sounds/ request was a 404), the
 // files are at ./public/sounds/, so fall back to that once.
 const SOUND_DIRS = ['./sounds/', './public/sounds/'];
 
-// Every sound plays through one Web Audio context. On iOS this matters:
-// - HTMLAudioElement.volume is read-only there, so the old "play at volume 0
-//   to unlock" trick played every effect out loud (the stray Starlink beeps on
-//   the launch pad and on the first tap of the pause button);
-// - Web Audio and <audio> follow different silent-switch rules, which is why
-//   the thrust loop was silent while the beeps still played.
-// One context, one unlock path and one audio-session setting fixes both.
+// Every sound is an <audio> element. On iPhone this is what makes sound play:
+// WebKit puts a page that only uses Web Audio in the "ambient" audio category,
+// which the ring/silent switch mutes, so a Web Audio engine sound (build 8's
+// thrust, and everything in build 10) was silent on a phone set to silent.
+// Media elements use the playback category and play on silent.
+//
+// iOS ignores HTMLAudioElement.volume (it is read-only there), so:
+// - the thrust loop, which needs to be louder than 1.0, uses thrust-loud.mp3,
+//   the same sound with 6x gain baked in;
+// - the first-tap unlock uses .muted, which iOS does honour. The old unlock
+//   played every effect at "volume 0", which iOS played out loud (the stray
+//   Starlink beeps on the launch pad and on the first tap of pause).
 const SOUNDS = {
-  explosion:   { file: 'explosion.wav',   volume: 0.85 },
-  starlink:    { file: 'starlink.wav',    volume: 0.35 },
-  victory:     { file: 'victory.wav',     volume: 0.9 },
-  worldrecord: { file: 'worldrecord.mp3', volume: 1.0 },
-  thrust:      { file: 'thrust.mp3',      volume: 6.0 }, // gain > 1 is why sound uses Web Audio
+  explosion:   { file: 'explosion.wav',    volume: 0.85 },
+  starlink:    { file: 'starlink.wav',     volume: 0.35 },
+  victory:     { file: 'victory.wav',      volume: 0.9 },
+  worldrecord: { file: 'worldrecord.mp3',  volume: 1.0 },
+  thrust:      { file: 'thrust-loud.mp3',  volume: 1.0, loop: true },
 };
 
-// Play game audio even when the ring/silent switch is on silent (iOS 17+ and
-// Safari 16.4+). Without it iOS mutes Web Audio on silent.
-try {
-  if (typeof navigator !== 'undefined' && navigator.audioSession) navigator.audioSession.type = 'playback';
-} catch { /* not supported */ }
+const hasAudio = typeof Audio !== 'undefined';
 
-const AudioCtx = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
-
-let _ctx = null;
-function ctx() {
-  if (!_ctx && AudioCtx) {
-    _ctx = new AudioCtx();
-    _ctx.onstatechange = () => {
-      // When iOS interrupts audio (ad, purchase sheet, call), drop the thrust
-      // loop so it restarts cleanly, not twice, once audio runs again.
-      if (!running()) { stopKey('thrust'); _thrustSource = null; }
-      syncThrust();
-    };
-  }
-  return _ctx;
-}
-const running = () => Boolean(_ctx && _ctx.state === 'running');
-
-// Try each sound directory in turn; resolves with the first 200 response.
-function fetchSound(file, dirs = SOUND_DIRS) {
-  if (!dirs.length) return Promise.reject(new Error(`sound not found: ${file}`));
-  return fetch(dirs[0] + file)
-    .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`))))
-    .catch(() => fetchSound(file, dirs.slice(1)));
-}
-
-// decodeAudioData in both its promise and callback forms (older WebKit).
-function decode(c, data) {
-  return new Promise((resolve, reject) => {
-    const p = c.decodeAudioData(data, resolve, reject);
-    if (p && typeof p.then === 'function') p.then(resolve, reject);
+function load(file, { loop = false, volume = 1 } = {}) {
+  const audio = new Audio(SOUND_DIRS[0] + file);
+  let dir = 0;
+  audio.addEventListener('error', () => {
+    if (dir + 1 >= SOUND_DIRS.length) return;
+    dir += 1;
+    audio.src = SOUND_DIRS[dir] + file;
+    audio.load();
   });
+  audio.preload = 'auto';
+  audio.loop = loop;
+  try { audio.volume = volume; } catch { /* read-only on iOS */ }
+  return audio;
 }
 
-const _buffers = {};
-const _ready = AudioCtx
-  ? Promise.all(Object.entries(SOUNDS).map(([key, { file }]) => fetchSound(file)
-    .then((data) => decode(ctx(), data))
-    .then((buf) => { _buffers[key] = buf; if (key === 'thrust') syncThrust(); })
-    .catch((e) => console.warn(`Sound unavailable: ${file}`, e))))
-  : Promise.resolve();
+const _el = {};
+if (hasAudio) Object.entries(SOUNDS).forEach(([key, opts]) => { _el[key] = load(opts.file, opts); });
+
+// Which sounds the game currently wants audible. The unlock below never
+// pauses or mutes one of these.
+const _wanted = new Set();
+
+function play(key) {
+  const a = _el[key];
+  if (!a) return;
+  a.muted = false;
+  const p = a.play();
+  if (p && typeof p.catch === 'function') p.catch(() => { /* blocked until a tap; unlock retries */ });
+}
+
+function stop(key) {
+  const a = _el[key];
+  if (!a) return;
+  _wanted.delete(key);
+  try { a.pause(); a.currentTime = 0; } catch { /* ignore */ }
+}
 
 // ─── Unlock ───────────────────────────────────────────────────────────────────
-// Mobile browsers start audio suspended until a user gesture. iOS only counts
-// touchend/click (not touchstart), and it can suspend ("interrupt") audio again
-// after an ad, the purchase sheet or the app going to the background, so this
-// runs on every gesture while audio is not running. It plays nothing audible.
+// Browsers that need a user gesture before audio (mobile Safari on the web)
+// get one muted play of each sound inside the first taps. The app itself
+// allows audio without a gesture, and the muted play makes no sound there.
+let _unlocked = false;
 function unlock() {
-  const c = ctx();
-  if (!c || c.state === 'running') return;
-  try {
-    const p = c.resume();
-    if (p && typeof p.catch === 'function') p.catch(() => {});
-    // A one-sample silent buffer started inside the gesture completes the
-    // unlock on older iOS versions.
-    const src = c.createBufferSource();
-    src.buffer = c.createBuffer(1, 1, 22050);
-    src.connect(c.destination);
-    src.start(0);
-  } catch { /* ignore */ }
+  if (_unlocked) return;
+  _unlocked = true;
+  Object.entries(_el).forEach(([key, a]) => {
+    if (_wanted.has(key)) { play(key); return; }
+    a.muted = true;
+    const p = a.play();
+    const done = () => {
+      if (_wanted.has(key)) { a.muted = false; return; }
+      try { a.pause(); a.currentTime = 0; } catch { /* ignore */ }
+      a.muted = false;
+    };
+    if (p && typeof p.then === 'function') p.then(done, () => { a.muted = false; _unlocked = false; });
+    else done();
+  });
 }
 if (typeof document !== 'undefined') {
   ['touchend', 'pointerup', 'mouseup', 'click', 'keydown'].forEach((type) => {
@@ -95,77 +94,49 @@ if (typeof document !== 'undefined') {
 }
 
 // ─── Playback ─────────────────────────────────────────────────────────────────
-const _playing = new Map(); // key -> Set of active sources
-
-function startSource(key, { loop = false } = {}) {
-  const c = _ctx;
-  const buf = _buffers[key];
-  if (!c || !buf || !running()) return null;
-  const gain = c.createGain();
-  gain.gain.value = SOUNDS[key].volume;
-  gain.connect(c.destination);
-  const src = c.createBufferSource();
-  src.buffer = buf;
-  src.loop = loop;
-  src.connect(gain);
-  const set = _playing.get(key) || new Set();
-  _playing.set(key, set);
-  set.add(src);
-  src.onended = () => {
-    set.delete(src);
-    try { src.disconnect(); gain.disconnect(); } catch { /* ignore */ }
-  };
-  src.start(0);
-  return src;
-}
-
-function stopKey(key) {
-  const set = _playing.get(key);
-  if (!set) return;
-  set.forEach((src) => {
-    try { src.stop(); } catch { /* already stopped */ }
-  });
-  set.clear();
-}
-
 // One-shot: restart the effect from the beginning.
 export function playSound(key) {
-  if (!SOUNDS[key] || key === 'thrust') return;
-  stopKey(key);
-  startSource(key);
+  if (!SOUNDS[key] || key === 'thrust' || !_el[key]) return;
+  const a = _el[key];
+  try { a.pause(); a.currentTime = 0; } catch { /* ignore */ }
+  _wanted.add(key);
+  a.onended = () => _wanted.delete(key);
+  play(key);
 }
 
 // ─── Thrust loop ──────────────────────────────────────────────────────────────
-// setThrust is called every frame with the wanted state. The loop starts as
-// soon as it is wanted AND audio is unlocked AND the sound has loaded, so a
-// slow load or a late unlock no longer leaves the engine silent.
-let _wantThrust = false;
-let _thrustSource = null;
-
-function syncThrust() {
-  if (_wantThrust && !_thrustSource) {
-    _thrustSource = startSource('thrust', { loop: true });
-  } else if (!_wantThrust && _thrustSource) {
-    stopKey('thrust');
-    _thrustSource = null;
-  }
-}
-
+// setThrust is called every frame with the wanted state; it only touches the
+// element when that state changes, or when iOS paused the loop behind the
+// game's back (an ad or the purchase sheet).
+let _thrustPending = false;
 export function setThrust(active) {
-  _wantThrust = Boolean(active);
-  syncThrust();
+  const a = _el.thrust;
+  if (!a) return;
+  if (active) {
+    _wanted.add('thrust');
+    if ((a.paused || a.muted) && !_thrustPending) {
+      _thrustPending = true;
+      a.muted = false;
+      const p = a.play();
+      const settle = () => { _thrustPending = false; if (!_wanted.has('thrust')) stop('thrust'); };
+      if (p && typeof p.then === 'function') p.then(settle, settle);
+      else settle();
+    }
+  } else if (_wanted.has('thrust') || !a.paused) {
+    stop('thrust');
+  }
 }
 
 // Stop all sounds except the one with the given key (e.g. keep explosion audible on crash)
 export function stopAllExcept(key) {
   setThrust(false);
-  Object.keys(SOUNDS).forEach((k) => { if (k !== key) stopKey(k); });
+  Object.keys(SOUNDS).forEach((k) => { if (k !== key) stop(k); });
 }
 
 // Stop everything (e.g. on win or reset)
 export function stopAllSounds() {
   setThrust(false);
-  Object.keys(SOUNDS).forEach(stopKey);
+  Object.keys(SOUNDS).forEach(stop);
 }
 
 // Silence everything when the page/app goes to the background (home button,
@@ -176,6 +147,3 @@ if (typeof document !== 'undefined') {
     if (document.visibilityState === 'hidden') stopAllSounds();
   });
 }
-
-// For tests.
-export const __soundsReady = () => _ready;
