@@ -117,9 +117,12 @@ jobs:
           sed -i '' -E "s/CURRENT_PROJECT_VERSION = [^;]+;/CURRENT_PROJECT_VERSION = ${BUILD_NUMBER};/g" App.xcodeproj/project.pbxproj
           grep -E "CURRENT_PROJECT_VERSION|MARKETING_VERSION" App.xcodeproj/project.pbxproj | sort -u
 
-      # Archive unsigned: with automatic signing, archive asks for an iOS App
-      # Development profile, which Apple won't create while the team has no
-      # registered devices. Export below signs the app for App Store Connect.
+      # Archive with ad-hoc ("sign to run locally") signing: automatic signing
+      # asks for an iOS App Development profile, which Apple won't create while
+      # the team has no registered devices, and a fully unsigned archive leaves
+      # the Google SDK frameworks unsigned, which App Store Connect rejects.
+      # Ad-hoc signing needs no profile and signs every embedded framework.
+      # Export below re-signs the app for App Store Connect.
       - name: Archive
         working-directory: ios/App
         run: |
@@ -133,10 +136,8 @@ jobs:
             -authenticationKeyPath "$ASC_KEY_PATH" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-            CODE_SIGN_STYLE=Automatic \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" \
             > "$RUNNER_TEMP/xcodebuild-archive.log" 2>&1 \
             || { grep -E "error:" "$RUNNER_TEMP/xcodebuild-archive.log" | head -50; tail -80 "$RUNNER_TEMP/xcodebuild-archive.log"; echo "::error::Archive failed; full log in the xcodebuild-logs artifact"; exit 1; }
           tail -5 "$RUNNER_TEMP/xcodebuild-archive.log"
