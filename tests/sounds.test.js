@@ -40,8 +40,8 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 
 test('every sound is an <audio> element and the engine uses the louder file', () => {
   assert.deepEqual(elements.map((a) => a.name).sort(),
-    ['explosion.wav', 'starlink.wav', 'thrust-loud.mp3', 'victory.wav', 'worldrecord.mp3']);
-  assert.ok(el('thrust-loud.mp3').loop);
+    ['explosion.wav', 'starlink.wav', 'thrust-loop.wav', 'victory.wav', 'worldrecord.mp3']);
+  assert.ok(el('thrust-loop.wav').loop);
 });
 
 test('the first tap plays no effect out loud', async () => {
@@ -52,14 +52,30 @@ test('the first tap plays no effect out loud', async () => {
 });
 
 test('thrust plays while held, once, and stops when released', async () => {
-  const t = el('thrust-loud.mp3');
+  const t = el('thrust-loop.wav');
   sounds.setThrust(true);
   sounds.setThrust(true); // called every frame
   await tick();
   sounds.setThrust(true);
   assert.ok(t.audible);
   assert.equal(t.audibleStarts, 1);
-  sounds.setThrust(false);
+  sounds.setThrust(false, 1000);
+  assert.ok(t.audible, 'a release shorter than THRUST_RELEASE_MS keeps it sounding');
+  sounds.setThrust(false, 1000 + sounds.THRUST_RELEASE_MS);
+  assert.ok(t.paused);
+});
+
+test('a flickering joystick burn does not restart the engine sound', async () => {
+  const t = el('thrust-loop.wav');
+  const before = t.audibleStarts;
+  let now = 5000;
+  for (let i = 0; i < 60; i += 1) { // on, off, on, off... one frame each
+    sounds.setThrust(i % 2 === 0, now);
+    await tick();
+    now += 16;
+  }
+  assert.equal(t.audibleStarts - before, 1);
+  sounds.stopThrust();
   assert.ok(t.paused);
 });
 
@@ -76,6 +92,6 @@ test('thrust wanted during the unlock is not paused by it', async () => {
   // fresh module state is not available, so simulate: engine on, then off
   sounds.setThrust(true);
   await tick();
-  assert.ok(el('thrust-loud.mp3').audible);
+  assert.ok(el('thrust-loop.wav').audible);
   sounds.stopAllSounds();
 });

@@ -24,7 +24,8 @@ import { track, setAnalyticsDefaults } from './analytics.js';
 import { Share } from '@capacitor/share';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { playSound, setThrust, stopAllSounds, stopAllExcept } from './sounds.js';
+import { followCamera } from './camera.js';
+import { playSound, setThrust, stopThrust, stopAllSounds, stopAllExcept } from './sounds.js';
 import { font, loadFonts } from './fonts.js';
 import { rankTarget, rankLine } from './rank.js';
 import {
@@ -44,7 +45,7 @@ import {
   initCosmetics, sprite, onCosmeticsChange, VARIANTS, isUnlocked,
 } from './cosmetics.js';
 import { initHangar, openHangar } from './hangar.js';
-import { canvasDpr } from './renderscale.js';
+import { canvasDpr, noteFrame } from './renderscale.js';
 import {
   checkCallsign, displayCallsign, aliasFor, hideCallsign,
 } from './moderation.js';
@@ -413,12 +414,16 @@ function hudScale() {
 function hudPx(base, min = 14) {
   return Math.max(min, Math.round(base * hudScale()));
 }
-// Dark halo behind HUD text so it reads over white sky and the Earth.
+// Dark edge under HUD text so it reads over white sky and the Earth. A hard
+// 1.5 px drop shadow, not a blurred one: the HUD draws a dozen strings every
+// frame, and a blurred canvas shadow re-blurs each glyph every frame, which
+// costs iPhone frames for the whole flight. The text already sits on dark
+// pills, so the hard edge reads just as well.
 function hudShadow() {
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-  ctx.shadowBlur = 4;
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.8)';
+  ctx.shadowBlur = 0;
   ctx.shadowOffsetX = 0;
-  ctx.shadowOffsetY = 1;
+  ctx.shadowOffsetY = 1.5;
 }
 // Translucent dark pill behind a block of HUD text.
 function drawPill(x, y, w, h, alpha = 0.45) {
@@ -847,7 +852,7 @@ class Game {
   onCrash(ship, { selfDestruct = false } = {}) {
     if (this.crashHold) return;
     this.objective.controlShip = null; // prevent engineFiring from re-triggering thrust sound this frame
-    setThrust(false);
+    stopThrust();
     if (!selfDestruct) deathCount += 1;
     track('run_crash', {
       death_count: deathCount,
@@ -951,7 +956,7 @@ class Game {
     hideCrashToast();
     track('ad_rewarded_accepted');
     touchMouseReleased();
-    setThrust(false);
+    stopThrust();
     adPlaying = true;
     const pausedAt = performance.now();
     const adOverlay = document.getElementById('overlay-ad-loading');
@@ -1115,7 +1120,7 @@ class Game {
     // explosion plays, then the normal resume/restart flow runs.
     if (this.crashHold) {
       if (performance.now() >= this.crashHold.until) this.finishCrash();
-      this.updateCamera();
+      this.updateCamera(deltaTime);
       return;
     }
     if (this.checkpointTextTimer > 0) {
@@ -1153,7 +1158,12 @@ class Game {
           this.objective.type = 'interact';
           this.objective.controlShip = null;
           const game = this;
+          const sepToken = this.deployToken;
           setTimeout(() => {
+            // The run was restarted (pause menu) during the 2 s wait: this
+            // separation belongs to the old run. Running it would split the
+            // fresh vehicle on the pad and hand control to a part of it.
+            if (sepToken !== game.deployToken) return;
             game.shipBottom.x = game.shipTop.x = game.ship.x;
             game.shipBottom.y = game.shipTop.y = game.ship.y;
             game.shipBottom.rotation = game.shipTop.rotation = game.ship.rotation;
@@ -1188,6 +1198,12 @@ class Game {
             starlink.id = i;
             starlink.render = renderStarlink;
             starlink.addEventListener('update', function update(deltaTime2) {
+              // A satellite left over from a restarted run: drop it. Left in
+              // place, the last one (id 10) leaving the screen switched
+              // control to the booster, which the restart had taken out of
+              // the scene, so the vehicle vanished and the camera followed
+              // nothing.
+              if (token !== game.deployToken) { game.scene.remove(this); return; }
               this.velocity.x += Math.cos(this.rotation * PI_ON_180) * 15 * deltaTime2;
               this.velocity.y += Math.sin(this.rotation * PI_ON_180) * 15 * deltaTime2;
               if (Math.abs(game.ship.x - this.x) > window.innerWidth || Math.abs(game.ship.y - this.y) > window.innerHeight) {
@@ -1323,7 +1339,7 @@ class Game {
       this.particles[i].update(deltaTime);
     }
     if (this.confetti.length > 0) updateConfetti(this.confetti, deltaTime);
-    this.updateCamera();
+    this.updateCamera(deltaTime);
   }
 
   // A landing: save local bests and medal, submit normal runs to the global
@@ -1399,12 +1415,14 @@ class Game {
     });
   }
 
-  updateCamera() {
-    // smooth camera follow
+  updateCamera(deltaTime) {
+    // smooth camera follow, the same at any frame rate, never losing the
+    // vehicle off the screen (see camera.js)
     if (this.catchCam && (performance.now() > this.catchCam.until || this.crashHold)) this.catchCam = null;
     const focus = this.catchCam ? this.catchCam.target : this.ship;
-    this.Camera.x += ((window.innerWidth / 2 - focus.x) - this.Camera.x) * this.Camera.smoothing;
-    this.Camera.y += ((window.innerHeight / 2 - focus.y) - this.Camera.y) * this.Camera.smoothing;
+    const next = followCamera(this.Camera, focus, window.innerWidth, window.innerHeight, deltaTime, this.Camera.smoothing);
+    this.Camera.x = next.x;
+    this.Camera.y = next.y;
     // camera shake (based on the ships velocity)
     if (this.started && !this.crashHold) {
       const averageVelocity = Math.floor(Math.abs(this.ship.velocity.x + this.ship.velocity.y) / 2);
@@ -2276,7 +2294,7 @@ function showPreAdScreen(prevRect) {
     msg.textContent = '';
     label();
     touchMouseReleased();
-    setThrust(false);
+    stopThrust();
 
     // Put the buttons on the half of the screen away from the tap that got
     // us here, then make sure neither button covers that spot.
@@ -2747,10 +2765,12 @@ window.addEventListener('load', () => {
   const startLoop = () => window.requestAnimationFrame((function main(currentFrame) {
     if (appActive && !adPlaying) {
       if (overlayVisible()) {
-        setThrust(false); // a menu opened mid-burn: the loop below stops, so end the engine sound here
+        stopThrust(); // a menu opened mid-burn: the loop below stops, so end the engine sound here
       } else {
         // update (pass in `deltaTime`: the time in seconds since the last frame, restricted by an upper bound of 100ms)
         game.Update(Math.min(currentFrame - previousFrame, MAX_FRAME) / 1000);
+        // a phone that can't keep up gets a lighter canvas (see renderscale.js)
+        if (previousFrame > 0 && noteFrame(currentFrame - previousFrame, currentFrame)) fillScreen();
       }
       // render
       game.Render();

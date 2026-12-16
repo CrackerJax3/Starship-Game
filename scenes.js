@@ -49,8 +49,11 @@ export default class Scene {
 
   update(deltaTime) {
     this.dispatchEvent('update', deltaTime);
-    for (let i = 0; i < this.#objects.length; i += 1) {
-      this.#objects[i].update(deltaTime);
+    // Iterate over a copy: an object may remove itself (a Starlink leaving
+    // the screen, a crashed ship), which would otherwise skip the next one.
+    const objects = this.#objects.slice();
+    for (let i = 0; i < objects.length; i += 1) {
+      objects[i].update(deltaTime);
     }
   }
 

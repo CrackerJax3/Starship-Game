@@ -14,8 +14,11 @@ const SOUND_DIRS = ['./sounds/', './public/sounds/'];
 // Media elements use the playback category and play on silent.
 //
 // iOS ignores HTMLAudioElement.volume (it is read-only there), so:
-// - the thrust loop, which needs to be louder than 1.0, uses thrust-loud.mp3,
-//   the same sound with 6x gain baked in;
+// - the thrust loop, which needs to be louder than 1.0, uses thrust-loop.wav,
+//   the engine sound with 6x gain baked in. It is PCM, not MP3: an MP3 carries
+//   ~40 ms of encoder silence, which a looping <audio> plays as a gap every
+//   3.2 s (the choppy engine in builds 13 to 15). The WAV is three seamless
+//   copies with a 20 ms crossfade at each seam, so it loops without a break;
 // - the first-tap unlock uses .muted, which iOS does honour. The old unlock
 //   played every effect at "volume 0", which iOS played out loud (the stray
 //   Starlink beeps on the launch pad and on the first tap of pause).
@@ -24,7 +27,7 @@ const SOUNDS = {
   starlink:    { file: 'starlink.wav',     volume: 0.35 },
   victory:     { file: 'victory.wav',      volume: 0.9 },
   worldrecord: { file: 'worldrecord.mp3',  volume: 1.0 },
-  thrust:      { file: 'thrust-loud.mp3',  volume: 1.0, loop: true },
+  thrust:      { file: 'thrust-loop.wav',  volume: 1.0, loop: true },
 };
 
 const hasAudio = typeof Audio !== 'undefined';
@@ -108,35 +111,57 @@ export function playSound(key) {
 // setThrust is called every frame with the wanted state; it only touches the
 // element when that state changes, or when iOS paused the loop behind the
 // game's back (an ad or the purchase sheet).
+//
+// With the joystick the engine fires only while the ship points within 20° of
+// the stick, so the wanted state can flicker on and off from frame to frame.
+// Restarting the sound on every flicker is what made it choppy. So the engine
+// keeps sounding for THRUST_RELEASE_MS after it was last wanted, and a stop
+// only pauses it: the next burn carries on from where the loop was.
+export const THRUST_RELEASE_MS = 180;
+const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 let _thrustPending = false;
-export function setThrust(active) {
+let _thrustOffSince = null;
+
+// End the engine sound at once (crash, pause menu, ad, app in background).
+export function stopThrust() { stopThrustNow(); }
+
+function stopThrustNow() {
+  const a = _el.thrust;
+  _wanted.delete('thrust');
+  _thrustOffSince = null;
+  if (a && !a.paused) { try { a.pause(); } catch { /* ignore */ } }
+}
+
+export function setThrust(active, now = nowMs()) {
   const a = _el.thrust;
   if (!a) return;
   if (active) {
+    _thrustOffSince = null;
     _wanted.add('thrust');
     if ((a.paused || a.muted) && !_thrustPending) {
       _thrustPending = true;
       a.muted = false;
       const p = a.play();
-      const settle = () => { _thrustPending = false; if (!_wanted.has('thrust')) stop('thrust'); };
+      const settle = () => { _thrustPending = false; if (!_wanted.has('thrust')) stopThrustNow(); };
       if (p && typeof p.then === 'function') p.then(settle, settle);
       else settle();
     }
   } else if (_wanted.has('thrust') || !a.paused) {
-    stop('thrust');
+    if (_thrustOffSince === null) _thrustOffSince = now;
+    if (now - _thrustOffSince >= THRUST_RELEASE_MS) stopThrustNow();
   }
 }
 
 // Stop all sounds except the one with the given key (e.g. keep explosion audible on crash)
 export function stopAllExcept(key) {
-  setThrust(false);
-  Object.keys(SOUNDS).forEach((k) => { if (k !== key) stop(k); });
+  stopThrustNow();
+  Object.keys(SOUNDS).forEach((k) => { if (k !== key && k !== 'thrust') stop(k); });
 }
 
 // Stop everything (e.g. on win or reset)
 export function stopAllSounds() {
-  setThrust(false);
-  Object.keys(SOUNDS).forEach(stop);
+  stopThrustNow();
+  Object.keys(SOUNDS).forEach((k) => { if (k !== 'thrust') stop(k); });
 }
 
 // Silence everything when the page/app goes to the background (home button,
