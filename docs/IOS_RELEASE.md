@@ -9,11 +9,11 @@ Android/Play build:
 | Display name | Starship Launch Game 2 |
 | Version (`MARKETING_VERSION`) | 2.0.1 |
 | Build (`CURRENT_PROJECT_VERSION`) | 1 in the repo; CI sets it to the workflow run number |
-| Devices | iPhone and iPad (iOS 15+) |
-| Orientation | Portrait only (iPad: portrait + upside-down portrait, full screen), same as Android `screenOrientation="portrait"` |
+| Devices | iPhone only (iOS 15+); iPads can still install it and run it in iPhone mode |
+| Orientation | Portrait only, same as Android `screenOrientation="portrait"` |
 
 There is **no Mac** for this project, so iOS builds only happen in GitHub
-Actions (workflow file `ci/ios-testflight.yml`, see "Install the workflow" below). Never run `xcodebuild` or
+Actions (`.github/workflows/ios-testflight.yml`). Never run `xcodebuild` or
 `pod install` locally.
 
 ## What was done
@@ -54,18 +54,13 @@ Actions (workflow file `ci/ios-testflight.yml`, see "Install the workflow" below
 - Tests: `tests/adids.test.js` and `tests/products.test.js`.
 - The "Unofficial fan game. Not affiliated with SpaceX." text is unchanged everywhere.
 
-## Install the workflow (one-time)
-
-The workflow file is in `ci/ios-testflight.yml` instead of `.github/workflows/`
-because the token used to push this branch lacks GitHub's `workflow` scope.
-To install it: on GitHub open this branch, Add file > Create new file named
-`.github/workflows/ios-testflight.yml`, paste the contents of `ci/ios-testflight.yml`,
-commit to the branch, then delete `ci/ios-testflight.yml`. Or run
-`git mv ci/ios-testflight.yml .github/workflows/` with a login that has the
-`workflow` scope. It only runs when started by hand (workflow_dispatch).
-
 ## Running the workflow
 
+It runs on its own on every push to the `ios/app-store` branch (and uploads to TestFlight).
+Until the four secrets below exist, a push run just skips the build. After adding them,
+open the latest run under **Actions** → **iOS build → TestFlight** and press **Re-run all jobs**.
+
+Once this file is on the default branch, it can also be started by hand:
 GitHub → **Actions** → **iOS build → TestFlight** → **Run workflow** (pick the branch).
 `upload_to_testflight` (default on) uploads the IPA to App Store Connect; turn it off to
 only build a signed IPA (downloadable as a workflow artifact).
@@ -73,7 +68,7 @@ only build a signed IPA (downloadable as a workflow artifact).
 It runs: `npm ci` → `npm test` → `npm run build` → `npx cap sync ios` → latest stable
 Xcode → build number = run number → `xcodebuild archive` with automatic signing through
 the App Store Connect API key → export IPA (`app-store-connect`) → artifact → `altool`
-upload. It never runs on push. If archive/export fails, read the `xcodebuild-logs-*`
+upload. If archive/export fails, read the `xcodebuild-logs-*`
 artifact.
 
 The build number must always increase for the same version; the run number does that.
@@ -94,8 +89,8 @@ To ship a new version, bump `MARKETING_VERSION` in `ios/App/App.xcodeproj/projec
 
 ### 2. API key + GitHub secrets
 1. App Store Connect → Users and Access → Integrations → App Store Connect API →
-   Team Keys → **+**. Role **App Manager** (if automatic signing fails with a permission
-   error creating the distribution certificate/profile, make a key with **Admin** instead).
+   Team Keys → **+**. Role **Admin**: the build signs itself with Apple's cloud-managed
+   distribution certificate, and only an Admin key can create that.
 2. Download the `.p8` (only possible once) and note the Key ID and Issuer ID.
 3. GitHub repo → Settings → Secrets and variables → Actions → New repository secret:
 
@@ -176,10 +171,9 @@ hide/report (tap a name to hide it) and contact info; mention these in the revie
 Expected rating: 4+ or 9+ depending on the UGC answers.
 
 ### 8. Screenshots
-iPad is supported, so all three sets are needed (portrait):
+iPhone only, so two sets (portrait); 6.9" alone is enough if 6.5" is left empty:
 - **iPhone 6.9"**: 1320×2868 or 1290×2796
 - **iPhone 6.5"**: 1284×2778 or 1242×2688
-- **iPad 13"**: 2064×2752 or 2048×2732
 
 Simulator screenshots aren't possible without a Mac; take them on devices via
 TestFlight, or render the web build at those sizes in a browser. Remember the

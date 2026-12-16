@@ -1,8 +1,10 @@
 name: iOS build → TestFlight
 
-# Install at .github/workflows/ios-testflight.yml (see docs/IOS_RELEASE.md).
-# Manual only: Actions → "iOS build → TestFlight" → Run workflow.
-# There is no Mac in this project, so this is the only place iOS builds happen.
+# The only place iOS builds happen (there is no Mac in this project).
+# Runs on every push to the ios/app-store branch, and by hand from
+# Actions → "iOS build → TestFlight" → Run workflow once this file is on the
+# default branch. If the secrets below aren't set yet, a push run skips the
+# build instead of failing; a manual run stops with a clear error.
 #
 # Required repository secrets (Settings → Secrets and variables → Actions):
 #   ASC_KEY_ID      App Store Connect API key ID (e.g. ABC123XYZ9)
@@ -12,6 +14,9 @@ name: iOS build → TestFlight
 # See docs/IOS_RELEASE.md.
 
 on:
+  push:
+    branches:
+      - ios/app-store
   workflow_dispatch:
     inputs:
       upload_to_testflight:
@@ -27,7 +32,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Check secrets are set
+        id: check
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          missing=""
+          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -z "$missing" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "::error::Missing repository secrets:$missing (see docs/IOS_RELEASE.md)"; exit 1
+          fi
+          echo "::notice::iOS build skipped: repository secrets not set yet:$missing (see docs/IOS_RELEASE.md)"
+
   ios:
+    needs: secrets
+    if: needs.secrets.outputs.ready == 'true'
     runs-on: macos-latest
     timeout-minutes: 60
     env:
@@ -36,16 +68,6 @@ jobs:
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       BUILD_NUMBER: ${{ github.run_number }}
     steps:
-      - name: Check secrets are set
-        env:
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-        run: |
-          missing=0
-          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 APPLE_TEAM_ID; do
-            if [ -z "${!name}" ]; then echo "::error::Missing repository secret $name"; missing=1; fi
-          done
-          exit $missing
-
       - name: Set paths
         run: |
           echo "ARCHIVE_PATH=$RUNNER_TEMP/App.xcarchive" >> "$GITHUB_ENV"
@@ -165,7 +187,7 @@ jobs:
           retention-days: 30
 
       - name: Upload to TestFlight
-        if: ${{ inputs.upload_to_testflight }}
+        if: ${{ github.event_name == 'push' || inputs.upload_to_testflight }}
         run: |
           xcrun altool --upload-app \
             --type ios \
