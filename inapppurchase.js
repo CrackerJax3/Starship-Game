@@ -149,6 +149,16 @@ export function initPurchases(onStatusChange) {
     }
     _initStarted = true;
     _storeInitError = null;
+    try {
+      startStore();
+    } catch (e) {
+      // A setup bug must show up as a code, not as a silent hang.
+      _storeInitError = `init_exception_${String(e?.message || e).replace(/\W+/g, '_')}`;
+      console.warn('IAP store setup failed:', e);
+    }
+  };
+
+  const startStore = () => {
     const { store, ProductType, Platform } = window.CdvPurchase;
     // App Store on iOS, Google Play on Android; same product IDs on both.
     _storePlatform = purchasePlatformFor(PLATFORM, Platform);
@@ -180,11 +190,14 @@ export function initPurchases(onStatusChange) {
           setOwned(id, true);
           if (firstTime) track('iap_complete', { product: id });
         });
-      })
-      .error((err) => {
-        _storeInitError = `[${err.code}] ${err.message}`;
-        console.warn('IAP store error:', err.code, err.message);
       });
+
+    // Errors go through store.error(); the when() chain has no error().
+    store.error((err) => {
+      // Only start-up errors block the store; a failed order is reported by order().
+      if (!_storeInitialized) _storeInitError = `err_${err?.code}`;
+      console.warn('IAP store error:', err?.code, err?.message);
+    });
 
     // Once receipts are loaded, make the cache match the store.
     when.receiptsReady?.(() => setTimeout(() => reconcile(true), 1500));
