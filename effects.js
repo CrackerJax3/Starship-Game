@@ -7,8 +7,11 @@
 const PI_ON_180 = Math.PI / 180;
 const GRAVITY = 700;
 const CAPS = {
-  smoke: 90, glow: 70, debris: 30, ring: 4, dust: 40,
+  smoke: 70, glow: 70, debris: 30, ring: 4, dust: 40,
 };
+// Smoke and dust stop growing at this radius (CSS px): a hovering landing
+// keeps every puff on screen, and huge soft sprites are what cost frames.
+export const SMOKE_R_MAX = 100;
 
 // --- pre-rendered soft sprites (radial gradients are slow to build per frame)
 const sprites = {};
@@ -237,6 +240,7 @@ export class Fx {
         p.vy *= 1 - Math.min(1, dt * drag);
         if (p.gravity) p.vy += GRAVITY * p.gravity * dt;
         p.r += p.grow * dt;
+        if ((p.kind === 'smoke' || p.kind === 'dust') && p.r > SMOKE_R_MAX) p.r = SMOKE_R_MAX;
       }
       p.x += p.vx * dt;
       p.y += p.vy * dt;

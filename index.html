@@ -542,6 +542,28 @@
 		#win-board { margin-top: 8px; }
 		#overlay-scoreboard #scoreboard-table { margin-bottom: 8px; }
 		#overlay-scoreboard #scoreboard-status:empty { display: none; }
+		/* Win screen: the result and every button stay on one screen; only the
+		   leaderboard scrolls, inside its own box (as in the pause menu). */
+		#overlay-scoreboard .win-box { display: flex; flex-direction: column; overflow: hidden; }
+		#overlay-scoreboard .win-box > * { flex: 0 0 auto; }
+		#overlay-scoreboard #win-board { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; margin-bottom: 8px; }
+		#overlay-scoreboard #win-board .board-tabs { flex: 0 0 auto; }
+		.win-board-scroll {
+			flex: 0 1 auto;
+			min-height: 72px;
+			max-height: 30vh;
+			max-height: 30dvh;
+			overflow-y: auto;
+			-webkit-overflow-scrolling: touch;
+			overscroll-behavior: contain;
+			touch-action: pan-y;
+			border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+		}
+		.win-board-scroll * { touch-action: pan-y; }
+		.win-board-scroll #scoreboard-table { margin-bottom: 4px; }
+		.win-board-scroll #scoreboard-table thead th {
+			position: sticky; top: 0; background: rgba(10, 20, 40, 0.98); z-index: 1;
+		}
 		.btn-fly { display: block; width: 100%; margin: 0 0 8px; min-height: 56px; font-size: 1.35em; font-weight: 700; letter-spacing: 1px; }
 		/* Bundle 6: optional offers on the win screen (never during flight) */
 		.win-store { display: flex; gap: 8px; margin: 8px 0 0; }
@@ -807,6 +829,7 @@
 			</div>
 			<div id="win-board">
 				<div class="board-tabs" id="win-tabs"></div>
+				<div class="win-board-scroll">
 				<p id="scoreboard-status"></p>
 				<table id="scoreboard-table">
 					<thead>
@@ -819,6 +842,7 @@
 					</thead>
 					<tbody id="scoreboard-body"></tbody>
 				</table>
+				</div>
 			</div>
 			<button class="btn btn-primary btn-fly" id="close-scoreboard-btn">Fly again</button>
 			<div class="scoreboard-buttons">

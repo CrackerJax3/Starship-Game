@@ -44,6 +44,7 @@ import {
   initCosmetics, sprite, onCosmeticsChange, VARIANTS, isUnlocked,
 } from './cosmetics.js';
 import { initHangar, openHangar } from './hangar.js';
+import { canvasDpr } from './renderscale.js';
 import {
   checkCallsign, displayCallsign, aliasFor, hideCallsign,
 } from './moderation.js';
@@ -82,7 +83,7 @@ const ctx = canvas.getContext('2d');
 // Native app: hide web-only links (e.g. the Play store link). index.html's
 // inline script normally sets this first; this is the fallback.
 if (Capacitor.isNativePlatform()) document.documentElement.classList.add('native');
-let dpr = window.devicePixelRatio || 1;
+let dpr = canvasDpr();
 let appActive = true;    // false when app is backgrounded
 let adPlaying = false;   // true while a full-screen ad is showing
 let previousFrame = 0;   // last rAF timestamp — hoisted so ads can reset it
@@ -338,7 +339,7 @@ window.addEventListener('resize', () => {
 
 // Function to fit the canvas to the window
 function fillScreen() {
-  dpr = window.devicePixelRatio || 1;
+  dpr = canvasDpr();
   canvas.width = window.innerWidth * dpr;
   canvas.height = window.innerHeight * dpr;
   canvas.style.width = window.innerWidth + 'px';
@@ -429,6 +430,21 @@ function drawPill(x, y, w, h, alpha = 0.45) {
   else ctx.rect(x, y, w, h);
   ctx.fill();
   ctx.restore();
+}
+// Stroke the current path with a soft coloured glow: a few wide, faint
+// passes under the line. Same look as shadowBlur, but shadowBlur re-blurs the
+// whole shape every frame, which drops frames on iPhone during the landing.
+function glowStroke(rgb, alpha, width, glow) {
+  ctx.shadowBlur = 0;
+  ctx.shadowColor = 'transparent';
+  [[1, 0.07], [0.62, 0.12], [0.3, 0.2]].forEach(([f, a]) => {
+    ctx.strokeStyle = `rgba(${rgb},${a * alpha})`;
+    ctx.lineWidth = width + glow * 2 * f;
+    ctx.stroke();
+  });
+  ctx.strokeStyle = `rgba(${rgb},${alpha})`;
+  ctx.lineWidth = width;
+  ctx.stroke();
 }
 // Pop in (first 250ms), then a gentle pulse.
 function alertPulse(ageMs) {
@@ -1468,13 +1484,9 @@ class Game {
       else {
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.shadowBlur = 20;
-        ctx.shadowColor = 'rgba(80,255,140,1)';
-        ctx.strokeStyle = `rgba(80,255,140,${1 - k})`;
-        ctx.lineWidth = 6 * (1 - k) + 1;
         ctx.beginPath();
         ctx.arc(cf.x + this.Camera.x, cf.y + this.Camera.y, 90 * (1 + 0.7 * k), 0, Math.PI * 2);
-        ctx.stroke();
+        glowStroke('80,255,140', 1 - k, 6 * (1 - k) + 1, 20);
         ctx.restore();
       }
     }
@@ -1494,30 +1506,27 @@ class Game {
     const pulse = 0.6 + 0.4 * Math.sin(now / (inside ? 120 : 250));
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.shadowBlur = 18;
-    ctx.shadowColor = `rgba(${rgb},1)`;
-    ctx.strokeStyle = `rgba(${rgb},${0.5 + 0.45 * pulse})`;
-    ctx.lineWidth = 5;
+    const ringA = 0.5 + 0.45 * pulse;
     ctx.beginPath();
     ctx.arc(x, y, r * (0.95 + 0.05 * pulse), 0, Math.PI * 2);
-    ctx.stroke();
-    // corner brackets: close in and turn slowly while locked
+    glowStroke(rgb, ringA, 5, 18);
+    // corner brackets: close in and turn slowly while locked (one path, so
+    // the glow is drawn once for all four)
     const b = r * (inside ? 1.18 : 1.4 + 0.06 * Math.sin(now / 300));
     const arm = r * 0.32;
-    ctx.translate(x, y);
-    ctx.rotate(inside ? (now / 2000) % (Math.PI * 2) : 0);
-    ctx.lineWidth = 4;
+    const spin = inside ? (now / 2000) % (Math.PI * 2) : 0;
     ctx.lineCap = 'round';
+    ctx.beginPath();
     for (let i = 0; i < 4; i += 1) {
-      ctx.beginPath();
-      ctx.moveTo(-b, -b + arm);
-      ctx.lineTo(-b, -b);
-      ctx.lineTo(-b + arm, -b);
-      ctx.stroke();
-      ctx.rotate(Math.PI / 2);
+      const a = spin + (i * Math.PI) / 2;
+      const c = Math.cos(a);
+      const sn = Math.sin(a);
+      const pt = (px, py) => [x + px * c - py * sn, y + px * sn + py * c];
+      ctx.moveTo(...pt(-b, -b + arm));
+      ctx.lineTo(...pt(-b, -b));
+      ctx.lineTo(...pt(-b + arm, -b));
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.shadowBlur = 0;
+    glowStroke(rgb, ringA, 4, 18);
     if (posOk) {
       hudShadow();
       ctx.font = font(hudPx(16), 'bold');
@@ -1544,12 +1553,15 @@ class Game {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.strokeStyle = `rgba(255, 200, 80, ${alpha})`;
     ctx.fillStyle = `rgba(255, 200, 80, ${alpha})`;
-    ctx.lineWidth = 6;
     ctx.lineCap = 'round';
-    ctx.shadowColor = 'rgba(0,0,0,0.6)';
-    ctx.shadowBlur = 4;
     ctx.beginPath();
     ctx.arc(cx, cy, r, start, end, !clockwise);
+    // dark edge under the arc (a blurred shadow costs a frame on iPhone)
+    ctx.strokeStyle = `rgba(0, 0, 0, ${0.45 * alpha})`;
+    ctx.lineWidth = 10;
+    ctx.stroke();
+    ctx.strokeStyle = `rgba(255, 200, 80, ${alpha})`;
+    ctx.lineWidth = 6;
     ctx.stroke();
     // arrow head at the end of the arc, pointing along it
     const hx = cx + Math.cos(end) * r;
@@ -2601,7 +2613,7 @@ initAdMob();
 window.addEventListener('load', () => {
   // fit the canvas to the window
   function fillScreen() {
-    dpr = window.devicePixelRatio || 1;
+    dpr = canvasDpr();
     canvas.width = window.innerWidth * dpr;
     canvas.height = window.innerHeight * dpr;
     canvas.style.width = window.innerWidth + 'px';

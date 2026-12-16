@@ -1,3 +1,4 @@
+import { canvasDpr } from './renderscale.js';
 import GameObject from './gameobject.js';
 
 const PI_ON_180 = Math.PI / 180;
@@ -27,6 +28,6 @@ export default class Particle extends GameObject {
     ctx.rotate(this.rotation);
     ctx.fillStyle = `rgba(${this.colour[0]},${this.colour[1]},${this.colour[2]},${this.colour[3]})`;
     ctx.fillRect(-2, -2, 4, 4);
-    ctx.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
+    ctx.setTransform(canvasDpr(), 0, 0, canvasDpr(), 0, 0);
   }
 }
