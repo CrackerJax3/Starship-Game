@@ -17,9 +17,9 @@ import {
 } from './ghost.js';
 import {
   initAdMob, showInterstitialAd, showRewardedAd, recordWin, shouldShowInterstitial, shouldOfferRewarded,
-  adsActive, interstitialsThisSession,
 } from './admob.js';
 import { removeAdsLabel } from './adpolicy.js';
+import { safeArea } from './safearea.js';
 import { track, setAnalyticsDefaults } from './analytics.js';
 import { Share } from '@capacitor/share';
 import { App } from '@capacitor/app';
@@ -520,6 +520,9 @@ function renderStarlink(_ctx, Camera) {
 // --- Checkpoint resume toast ---
 // Not a modal: the game keeps running underneath. The optional ad button is
 // small and expires on its own.
+// Every Nth crash the toast also offers Remove ads (unless a rewarded video is
+// offered on that crash, or the player already owns it).
+const CRASH_NOADS_EVERY_N = 3;
 let crashToastTimer = null;
 let crashToastOnExpire = null;
 function hideCrashToast() {
@@ -528,7 +531,7 @@ function hideCrashToast() {
   if (el) el.style.display = 'none';
   crashToastOnExpire = null;
 }
-function showCrashToast(text, tip, offerAd, onExpire) {
+function showCrashToast(text, tip, offerAd, onExpire, offerNoAds = false) {
   const el = document.getElementById('crash-toast');
   if (!el) return;
   hideCrashToast();
@@ -537,11 +540,18 @@ function showCrashToast(text, tip, offerAd, onExpire) {
   tipEl.textContent = tip;
   tipEl.style.display = tip ? 'block' : 'none';
   document.getElementById('crash-ad-btn').style.display = offerAd ? 'inline-block' : 'none';
+  const noAdsBtn = document.getElementById('crash-noads-btn');
+  const showNoAds = offerNoAds && !offerAd && purchasesSupported() && !isAdsRemoved();
+  if (showNoAds) {
+    noAdsBtn.textContent = removeAdsLabel(getPrice(REMOVE_ADS), ' · ');
+    track('remove_ads_offer_shown', { placement: 'crash', price_known: Number(Boolean(getPrice(REMOVE_ADS))) });
+  }
+  noAdsBtn.style.display = showNoAds ? 'inline-block' : 'none';
   el.style.display = 'flex';
   crashToastOnExpire = onExpire;
   let ms = 2500;
   if (tip) ms = 4500;
-  if (offerAd) ms = 6000;
+  if (offerAd || showNoAds) ms = 6000;
   crashToastTimer = setTimeout(() => {
     const cb = crashToastOnExpire;
     hideCrashToast();
@@ -871,6 +881,7 @@ class Game {
         if (this.adOffer) track('ad_rewarded_declined');
         this.adOffer = null;
       },
+      deathCount > 0 && deathCount % CRASH_NOADS_EVERY_N === 0,
     );
   }
 
@@ -1733,6 +1744,11 @@ class Game {
     const timerPx = hudPx(24, 20);
     const alertPx = hudPx(26, 24);
     const bigPx = hudPx(30, 24);
+    // Keep the top HUD below the notch / Dynamic Island and clear of the
+    // side insets in landscape.
+    const safe = safeArea();
+    const safeTop = safe.top;
+    const safeLeft = safe.left;
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     hudShadow();
@@ -1751,7 +1767,7 @@ class Game {
     // timer, best time and rank (top center) — always visible
     const timeCx = Math.floor(W / 2);
     const timeStr = this.formatTime(this.missionTime);
-    const timerY = Math.round(timerPx * 1.25);
+    const timerY = safeTop + Math.round(timerPx * 1.25);
     ctx.fillStyle = '#ffffff';
     ctx.font = font(timerPx, 'bold');
     if (this.penaltyMs > 0) {
@@ -1813,16 +1829,16 @@ class Game {
     const rot = ((Math.round(this.ship.rotation) % 360) + 360) % 360;
     const telemetry = `ALT ${Math.abs(this.ship.y / 200).toFixed(1)} km · ROT ${rot}°`;
     const lineH = Math.round(bodyPx * 1.35);
-    const blockTop = narrow ? centerY + Math.round(bodyPx * 0.9) : Math.round(bodyPx * 0.6);
+    const blockTop = narrow ? centerY + Math.round(bodyPx * 0.9) : safeTop + Math.round(bodyPx * 0.6);
     const blockLines = this.objective.text ? [this.objective.text, telemetry] : [telemetry];
     ctx.textAlign = 'left';
     ctx.font = font(bodyPx, 'bold');
     const blockW = Math.max(...blockLines.map((l) => ctx.measureText(l).width));
-    drawPill(4, blockTop, blockW + 16, lineH * blockLines.length + 8);
+    drawPill(4 + safeLeft, blockTop, blockW + 16, lineH * blockLines.length + 8);
     blockLines.forEach((line, i) => {
       ctx.font = font(bodyPx, i === 0 && this.objective.text ? 'bold' : '');
       ctx.fillStyle = i === 0 && this.objective.text ? '#ffffff' : 'rgba(225,240,255,0.95)';
-      ctx.fillText(line, 12, blockTop + 4 + lineH * (i + 1) - Math.round(lineH * 0.28));
+      ctx.fillText(line, 12 + safeLeft, blockTop + 4 + lineH * (i + 1) - Math.round(lineH * 0.28));
     });
     let hudBottom = Math.max(centerY, blockTop + lineH * blockLines.length + 8);
 
@@ -2144,17 +2160,35 @@ function $(id) { return document.getElementById(id); }
 // --- Bundle 6: in-context monetization ---------------------------------------
 let devForceOffers = false; // dev-only (see window.__monet); never set in production
 
-// "Remove ads · <price>" link: only in the app, only for players who still see
-// ads, and only after an interstitial has played this session.
+// Store offers on the win screen: "Remove ads · <price>" for players who still
+// have ads, and a Hangar button while any paid livery is still locked. Only in
+// the app (the stores sell them); prices are the store's localized strings.
+function lockedPaidVariants() {
+  return VARIANTS.filter((v) => v.product && !isUnlocked(v));
+}
+
+function updateWinShop() {
+  const btn = $('win-shop-btn');
+  if (!btn) return;
+  const force = import.meta.env?.DEV && devForceOffers;
+  const locked = lockedPaidVariants();
+  if (!(force || purchasesSupported()) || !locked.length) { btn.style.display = 'none'; return; }
+  const price = locked.map((v) => getPrice(v.product)).find(Boolean);
+  btn.textContent = price ? `Hangar · liveries from ${price}` : 'Hangar · new liveries';
+  if (btn.style.display === 'none') track('hangar_offer_shown', { placement: 'win', price_known: Number(Boolean(price)) });
+  btn.style.display = '';
+}
+
 function updateWinNoAds() {
+  updateWinShop();
   const link = $('win-noads-btn');
   if (!link) return;
   const force = import.meta.env?.DEV && devForceOffers;
-  const show = force || (adsActive() && purchasesSupported() && interstitialsThisSession() > 0);
+  const show = force || purchasesSupported();
   if (!show || isAdsRemoved()) { link.style.display = 'none'; return; }
   if (!link.disabled) link.textContent = removeAdsLabel(getPrice(REMOVE_ADS), ' · ');
   if (link.style.display === 'none') track('remove_ads_offer_shown', { placement: 'win', price_known: Number(Boolean(getPrice(REMOVE_ADS))) });
-  link.style.display = 'block';
+  link.style.display = '';
 }
 
 async function buyRemoveAdsFromWin() {
@@ -2636,6 +2670,22 @@ window.addEventListener('load', () => {
   });
   // Optional in-context remove-ads link on the win screen.
   document.getElementById('win-noads-btn').addEventListener('click', buyRemoveAdsFromWin);
+  // Hangar offer on the win screen. Back returns here.
+  document.getElementById('win-shop-btn').addEventListener('click', () => {
+    track('hangar_offer_click', { placement: 'win' });
+    hideScoreboard();
+    openHangar('win', lockedPaidVariants()[0] || null);
+  });
+  // Remove-ads offer on the checkpoint toast after a crash.
+  document.getElementById('crash-noads-btn').addEventListener('click', async () => {
+    const btn = document.getElementById('crash-noads-btn');
+    if (btn.disabled || isAdsRemoved()) return;
+    track('remove_ads_offer_click', { placement: 'crash' });
+    hideCrashToast();
+    const message = await purchaseRemoveAds().catch(() => 'Something went wrong with the purchase. Please try again.');
+    if (message) showToast(message, 4000);
+    if (isAdsRemoved()) showToast('Ads removed. Thank you!', 3000);
+  });
   // A livery just unlocked by a medal: open the Hangar on it. Back returns here.
   document.getElementById('win-livery-btn').addEventListener('click', () => {
     hideScoreboard();

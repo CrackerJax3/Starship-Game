@@ -148,6 +148,9 @@
 			background: rgba(0, 0, 0, 0.82);
 			z-index: 10;
 			overflow: visible;
+			/* keep menus clear of the notch and the home indicator */
+			padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+			box-sizing: border-box;
 		}
 
 		.overlay-box {
@@ -270,8 +273,9 @@
 		/* Burger menu button */
 		#burger-btn {
 			position: fixed;
-			top: 14px;
-			right: 14px;
+			/* below the notch / Dynamic Island, where iOS takes the taps */
+			top: calc(14px + env(safe-area-inset-top, 0px));
+			right: calc(14px + env(safe-area-inset-right, 0px));
 			z-index: 20;
 			width: 44px;
 			height: 44px;
@@ -338,7 +342,7 @@
 		}
 		/* Hangar (cosmetics store) */
 		#overlay-hangar { z-index: 16; }
-		#overlay-hangar .overlay-box { padding: 24px 20px; max-height: 92vh; overflow-y: auto; }
+		#overlay-hangar .overlay-box { padding: 24px 20px; max-height: 92vh; max-height: calc(100% - 8px); overflow-y: auto; }
 		#overlay-hangar h2 { margin-bottom: 12px; }
 		#hangar-tabs { display: flex; gap: 6px; margin-bottom: 12px; }
 		.hangar-tab {
@@ -381,6 +385,7 @@
 		#overlay-scoreboard .overlay-box {
 			max-height: 96vh;
 			max-height: 96dvh;
+			max-height: calc(100% - 8px); /* inside the overlay's safe-area padding */
 			overflow-y: auto;
 			touch-action: pan-y;
 		}
@@ -399,6 +404,7 @@
 		#overlay-name .overlay-box {
 			max-height: 96vh;
 			max-height: 96dvh;
+			max-height: calc(100% - 8px); /* inside the overlay's safe-area padding */
 			overflow-y: auto;
 			touch-action: pan-y;
 		}
@@ -494,8 +500,10 @@
 		#overlay-scoreboard #scoreboard-status:empty { display: none; }
 		.btn-fly { display: block; width: 100%; margin: 0 0 8px; min-height: 56px; font-size: 1.35em; font-weight: 700; letter-spacing: 1px; }
 		/* Bundle 6: optional offers on the win screen (never during flight) */
-		.win-noads { display: block; width: 100%; margin: 6px 0 0; padding: 8px 4px; min-height: 40px; background: none; border: none; color: #9fd0ff;
-			font-family: var(--font-ui); font-size: 0.95em; text-decoration: underline; cursor: pointer; white-space: normal; touch-action: manipulation; }
+		.win-store { display: flex; gap: 8px; margin: 8px 0 0; }
+		.win-shop, .win-noads { flex: 1 1 0; min-height: 44px; padding: 8px 6px; font-size: 0.95em; white-space: normal; touch-action: manipulation; }
+		.win-shop { border-color: #ffd700; background: rgba(255, 215, 0, 0.14); }
+		.win-noads { border-color: #9fd0ff; background: rgba(120, 200, 255, 0.12); }
 
 		/* Pre-ad screen (before every interstitial). Policy notes: no close/X,
 		   no countdown, both choices large and clearly labelled, far apart, and
@@ -538,7 +546,7 @@
 			pointer-events: none;
 		}
 		#crash-toast-tip { color: #8fd8ff; font-size: 15px; }
-		#crash-ad-btn {
+		#crash-ad-btn, #crash-noads-btn {
 			pointer-events: auto;
 			touch-action: manipulation;
 			font-size: 14px;
@@ -646,6 +654,7 @@
 		<div id="crash-toast-text"></div>
 		<div id="crash-toast-tip"></div>
 		<button class="btn" id="crash-ad-btn" style="display:none">Watch ad to remove +1s</button>
+		<button class="btn" id="crash-noads-btn" style="display:none">Remove ads</button>
 	</div>
 
 	<!-- Pause menu overlay (burger) -->
@@ -746,7 +755,10 @@
 			<p id="win-gap" class="win-sub"></p>
 			<p id="win-next" class="win-sub"></p>
 			<button class="btn win-livery" id="win-livery-btn" style="display:none"></button>
-			<button class="win-noads" id="win-noads-btn" style="display:none">Remove ads</button>
+			<div class="win-store">
+				<button class="btn win-shop" id="win-shop-btn" style="display:none">Hangar</button>
+				<button class="btn win-noads" id="win-noads-btn" style="display:none">Remove ads</button>
+			</div>
 			<div id="win-board">
 				<div class="board-tabs" id="win-tabs"></div>
 				<p id="scoreboard-status"></p>
