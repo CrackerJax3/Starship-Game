@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   adIdsFor, AD_IDS, TEST_AD_IDS,
-  IOS_ADMOB_APP_ID_PLACEHOLDER, IOS_INTERSTITIAL_AD_ID_PLACEHOLDER, IOS_REWARDED_AD_ID_PLACEHOLDER,
+  IOS_ADMOB_APP_ID, IOS_INTERSTITIAL_AD_ID, IOS_REWARDED_AD_ID,
 } from '../adids.js';
+
+const read = async (rel) => (await import('node:fs/promises')).readFile(new URL(rel, import.meta.url), 'utf8');
 
 test('android keeps the real AdMob IDs exactly', () => {
   assert.deepEqual(adIdsFor('android'), {
@@ -13,15 +15,17 @@ test('android keeps the real AdMob IDs exactly', () => {
   });
 });
 
-test('ios uses the Google iOS test IDs as placeholders', () => {
-  assert.equal(IOS_ADMOB_APP_ID_PLACEHOLDER, 'ca-app-pub-3940256099942544~1458002511');
-  assert.equal(IOS_INTERSTITIAL_AD_ID_PLACEHOLDER, 'ca-app-pub-3940256099942544/4411468910');
-  assert.equal(IOS_REWARDED_AD_ID_PLACEHOLDER, 'ca-app-pub-3940256099942544/1712485313');
+test('ios uses the real AdMob iOS IDs', () => {
+  assert.equal(IOS_ADMOB_APP_ID, 'ca-app-pub-8274273901549014~9703244869');
+  assert.equal(IOS_INTERSTITIAL_AD_ID, 'ca-app-pub-8274273901549014/8082895649');
+  assert.equal(IOS_REWARDED_AD_ID, 'ca-app-pub-8274273901549014/2000848818');
   assert.deepEqual(adIdsFor('ios'), {
-    appId: IOS_ADMOB_APP_ID_PLACEHOLDER,
-    interstitial: IOS_INTERSTITIAL_AD_ID_PLACEHOLDER,
-    rewarded: IOS_REWARDED_AD_ID_PLACEHOLDER,
+    appId: 'ca-app-pub-8274273901549014~9703244869',
+    interstitial: 'ca-app-pub-8274273901549014/8082895649',
+    rewarded: 'ca-app-pub-8274273901549014/2000848818',
   });
+  // No Google test publisher in the live IDs.
+  for (const v of Object.values(adIdsFor('ios'))) assert.ok(!v.includes('3940256099942544'), v);
 });
 
 test('platforms never share ad unit IDs', () => {
@@ -50,9 +54,44 @@ test('adIdsFor returns a copy', () => {
 });
 
 test('Info.plist GADApplicationIdentifier matches the iOS app ID', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const plist = await readFile(new URL('../ios/App/App/Info.plist', import.meta.url), 'utf8');
+  const plist = await read('../ios/App/App/Info.plist');
   const m = plist.match(/<key>GADApplicationIdentifier<\/key>\s*<string>([^<]+)<\/string>/);
   assert.ok(m, 'GADApplicationIdentifier missing');
   assert.equal(m[1], AD_IDS.ios.appId);
+});
+
+test('release builds use live ads (USE_TEST_ADS is off)', async () => {
+  const src = await read('../admob.js');
+  const m = src.match(/const USE_TEST_ADS = (\w+);/);
+  assert.ok(m, 'USE_TEST_ADS declaration missing');
+  assert.equal(m[1], 'false');
+});
+
+test('Info.plist has the ATT prompt text and skips export compliance', async () => {
+  const plist = await read('../ios/App/App/Info.plist');
+  assert.match(plist, /<key>NSUserTrackingUsageDescription<\/key>\s*<string>[^<]+<\/string>/);
+  assert.match(plist, /<key>ITSAppUsesNonExemptEncryption<\/key>\s*<false\/>/);
+});
+
+test('Info.plist SKAdNetworkItems matches the Google AdMob list (50 IDs)', async () => {
+  const plist = await read('../ios/App/App/Info.plist');
+  const block = plist.slice(plist.indexOf('<key>SKAdNetworkItems</key>'));
+  const ids = [...block.slice(0, block.indexOf('</array>')).matchAll(/<string>([^<]+)<\/string>/g)].map((m) => m[1]);
+  const expected = [
+    'cstr6suwn9', '4fzdc2evr5', '2fnua5tdw4', 'ydx93a7ass', 'p78axxw29g', 'v72qych5uu', 'ludvb6z3bs',
+    'cp8zw746q7', '3sh42y64q3', 'c6k4g5qg8m', 's39g8k73mm', 'wg4vff78zm', '3qy4746246', 'f38h382jlk',
+    'hs6bdukanm', 'mlmmfzh3r3', 'v4nxqhlyqp', 'wzmmz9fp6w', 'su67r6k2v3', 'yclnxrl5pm', 't38b2kh725',
+    '7ug5zh24hu', 'gta9lk7p23', 'vutu7akeur', 'y5ghdn5j9k', 'v9wttpbfk9', 'n38lu8286q', '47vhws6wlr',
+    'kbd757ywx3', '9t245vhmpl', 'a2p9lx4jpn', '22mmun2rn5', '44jx6755aq', 'k674qkevps', '4468km3ulz',
+    '2u9pt9hc89', '8s468mfl3y', 'klf5c3l5u5', 'ppxm28t8ap', 'kbmxgpxpgc', 'uw77j35x4d', '578prtvx9j',
+    '4dzt52r2t5', 'tl55sbb4fm', 'c3frkrj4fj', 'e5fvkxwrpn', '8c4e2ghe7u', '3rd42ekr43', '97r2b46745',
+    '3qcr597p9d',
+  ].map((id) => `${id}.skadnetwork`);
+  assert.deepEqual(ids, expected);
+});
+
+test('iOS marketing version is 1.0 to match the App Store Connect version', async () => {
+  const pbx = await read('../ios/App/App.xcodeproj/project.pbxproj');
+  const versions = [...pbx.matchAll(/MARKETING_VERSION = ([^;]+);/g)].map((m) => m[1]);
+  assert.deepEqual(versions, ['1.0', '1.0']);
 });
