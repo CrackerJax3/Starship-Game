@@ -37,7 +37,7 @@ import { knobCueAngle, chevronPoints } from './stick.js';
 import { LaunchGate, clearHeldInput } from './launch.js';
 import {
   initPurchases, purchaseRemoveAds, isAdsRemoved, getPrice, ownedProducts, onOwnershipChange,
-  purchasesSupported, __setDevPrice,
+  purchasesSupported, restorePurchases, __setDevPrice,
 } from './inapppurchase.js';
 import { REMOVE_ADS } from './products.js';
 import {
@@ -2431,6 +2431,7 @@ window.addEventListener('load', () => {
   const restartBtn = document.getElementById('pause-restart-btn');
   const usernameBtn = document.getElementById('pause-username-btn');
   const noAdsBtn = document.getElementById('pause-noads-btn');
+  const restoreBtn = document.getElementById('pause-restore-btn');
   const hangarBtn = document.getElementById('pause-hangar-btn');
   const dailyBtn = document.getElementById('pause-daily-btn');
 
@@ -2515,6 +2516,22 @@ window.addEventListener('load', () => {
     // restore it on failure so the user can try again.
     updateNoAdsBtn();
   });
+
+  // "Restore purchases" (the App Store requires one wherever purchases are
+  // sold). Only in the app; the web build has nothing to restore.
+  if (purchasesSupported()) {
+    restoreBtn.style.display = '';
+    restoreBtn.addEventListener('click', async () => {
+      if (restoreBtn.disabled) return;
+      restoreBtn.disabled = true;
+      restoreBtn.textContent = 'Restoring…';
+      const message = await restorePurchases().catch(() => 'Something went wrong with the purchase. Please try again.');
+      restoreBtn.disabled = false;
+      restoreBtn.textContent = 'Restore purchases';
+      if (message) showToast(message, 4000);
+      updateNoAdsBtn();
+    });
+  }
 
   initHangar({
     showToast,

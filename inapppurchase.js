@@ -1,6 +1,8 @@
 import { Capacitor } from '@capacitor/core';
 import { track } from './analytics.js';
-import { PRODUCTS, REMOVE_ADS } from './products.js';
+import {
+  PRODUCTS, REMOVE_ADS, storeIdFor as storeIdOn, catalogIdFor as catalogIdOn, purchasePlatformFor,
+} from './products.js';
 
 export const REMOVE_ADS_PRODUCT_ID = REMOVE_ADS;
 
@@ -22,11 +24,11 @@ const PLATFORM = Capacitor.getPlatform(); // 'android' | 'ios' | 'web'
 
 // Store ID for a catalog ID on this platform, or null if not sold here.
 function storeIdFor(id) {
-  return PRODUCTS[id]?.store?.[PLATFORM] || null;
+  return storeIdOn(id, PLATFORM);
 }
 // Reverse lookup: store ID -> catalog ID.
 function catalogIdFor(storeId) {
-  return Object.keys(PRODUCTS).find((id) => storeIdFor(id) === storeId) || null;
+  return catalogIdOn(storeId, PLATFORM);
 }
 
 // ── Ownership ────────────────────────────────────────────────────────────────
@@ -141,8 +143,10 @@ export function initPurchases(onStatusChange) {
       return;
     }
     const { store, ProductType, Platform } = window.CdvPurchase;
+    // App Store on iOS, Google Play on Android; same product IDs on both.
+    _storePlatform = purchasePlatformFor(PLATFORM, Platform);
+    if (!_storePlatform) return;
     _store = store;
-    _storePlatform = PLATFORM === 'ios' ? Platform.APPLE_APPSTORE : Platform.GOOGLE_PLAY;
 
     const toRegister = Object.keys(PRODUCTS)
       .map(storeIdFor)
