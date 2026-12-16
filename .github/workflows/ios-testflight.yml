@@ -18,6 +18,10 @@ on:
         description: Upload the signed IPA to App Store Connect / TestFlight
         type: boolean
         default: true
+      status_only:
+        description: Only report the latest builds' processing and TestFlight state (no build)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -52,9 +56,25 @@ jobs:
           fi
           echo "::notice::iOS build skipped: repository secrets not set yet:$missing (see docs/IOS_RELEASE.md)"
 
+  status:
+    needs: secrets
+    if: needs.secrets.outputs.ready == 'true' && inputs.status_only
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: App Store Connect build status
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_APP_ID: "6847836993"
+        run: |
+          pip install --quiet "pyjwt[crypto]"
+          python3 scripts/asc_build_status.py
+
   ios:
     needs: secrets
-    if: needs.secrets.outputs.ready == 'true'
+    if: needs.secrets.outputs.ready == 'true' && !inputs.status_only
     # macOS arm64 runners were out of capacity on Dec 16 (two runs never started);
     # the Intel pool has the same Xcode via setup-xcode latest-stable.
     runs-on: macos-15-intel
