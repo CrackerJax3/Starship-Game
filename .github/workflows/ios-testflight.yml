@@ -22,6 +22,15 @@ on:
         description: Only report the latest builds' processing and TestFlight state (no build)
         type: boolean
         default: false
+      release_action:
+        description: "App Store release (no build): preflight = report only, submit = put the build on version and submit for review"
+        type: choice
+        options: [none, preflight, submit]
+        default: none
+      release_build:
+        description: Build number to put on the App Store version (with release_action)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -72,9 +81,27 @@ jobs:
           pip install --quiet "pyjwt[crypto]"
           python3 scripts/asc_build_status.py
 
+  release:
+    needs: secrets
+    if: needs.secrets.outputs.ready == 'true' && inputs.release_action != 'none' && inputs.release_action != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: App Store version and review submission
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_APP_ID: "6847836993"
+          ACTION: ${{ inputs.release_action }}
+          BUILD: ${{ inputs.release_build }}
+        run: |
+          pip install --quiet "pyjwt[crypto]"
+          python3 scripts/asc_release.py "$ACTION" "$BUILD"
+
   ios:
     needs: secrets
-    if: needs.secrets.outputs.ready == 'true' && !inputs.status_only
+    if: needs.secrets.outputs.ready == 'true' && !inputs.status_only && (inputs.release_action == 'none' || inputs.release_action == '')
     # Stay on arm64: Intel runner VMs share one machine identity, so automatic
     # signing on a second Intel run finds the first run's development
     # certificate without its private key and the archive fails.

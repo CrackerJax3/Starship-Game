@@ -1,0 +1,166 @@
+"""Put a processed build on the iOS App Store version and submit it for review.
+
+  python3 scripts/asc_release.py preflight <build>   # read-only report
+  python3 scripts/asc_release.py submit <build>      # attach + submit
+
+Submit mode: sets <build> on the editable iOS version with release type
+AFTER_APPROVAL (released automatically once Apple approves), submits every
+in-app purchase that is READY_TO_SUBMIT, then adds the version to a review
+submission and submits it. It stops before any write if the build is not
+VALID, or if the app's content-rights declaration has not been answered
+(that one is the account holder's own statement, so the script never sets it).
+Needs ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8, ASC_APP_ID. Prints no secrets.
+"""
+import json, os, sys, time, urllib.request, urllib.error
+import jwt  # PyJWT
+
+API = "https://api.appstoreconnect.apple.com/v1"
+EDITABLE = {"PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED",
+            "INVALID_BINARY", "DEVELOPER_REMOVED_FROM_SALE"}
+
+
+def token():
+    now = int(time.time())
+    return jwt.encode(
+        {"iss": os.environ["ASC_ISSUER_ID"], "iat": now, "exp": now + 1100, "aud": "appstoreconnect-v1"},
+        os.environ["ASC_KEY_P8"], algorithm="ES256",
+        headers={"kid": os.environ["ASC_KEY_ID"], "typ": "JWT"})
+
+
+TOKEN = token()
+
+
+def call(method, path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(API + path, data=data, method=method, headers={
+        "Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            err = json.loads(raw)
+        except ValueError:
+            err = {"raw": raw[:500].decode(errors="replace")}
+        return e.code, err
+
+
+def errors(resp):
+    out = []
+    for e in resp.get("errors", []):
+        out.append(f"{e.get('code')}: {e.get('title')} - {e.get('detail')}")
+    return "; ".join(out) or json.dumps(resp)[:500]
+
+
+def get(path):
+    code, resp = call("GET", path)
+    if code >= 400:
+        print(f"GET {path.split('?')[0]} -> HTTP {code}: {errors(resp)}")
+        return {}
+    return resp
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] not in ("preflight", "submit"):
+        sys.exit(__doc__)
+    mode, want = sys.argv[1], sys.argv[2]
+    app = os.environ["ASC_APP_ID"]
+    problems = []
+
+    # Build
+    builds = get(f"/builds?filter[app]={app}&filter[version]={want}&fields[builds]=version,processingState,usesNonExemptEncryption").get("data", [])
+    build = builds[0] if builds else None
+    if not build:
+        print(f"build {want}: not found yet (Apple may still be processing the upload)")
+        problems.append("build missing")
+    else:
+        a = build["attributes"]
+        print(f"build {want}: processing={a['processingState']} usesNonExemptEncryption={a.get('usesNonExemptEncryption')}")
+        if a["processingState"] != "VALID":
+            problems.append(f"build {want} is {a['processingState']}")
+
+    # Content rights (account holder's declaration)
+    appinfo = get(f"/apps/{app}?fields[apps]=name,bundleId,contentRightsDeclaration").get("data", {}).get("attributes", {})
+    print(f"app: {appinfo.get('name')} ({appinfo.get('bundleId')}) contentRightsDeclaration={appinfo.get('contentRightsDeclaration')}")
+    if not appinfo.get("contentRightsDeclaration"):
+        problems.append("content rights declaration not answered (account holder's step)")
+
+    # Version
+    versions = get(f"/apps/{app}/appStoreVersions?filter[platform]=IOS&include=build"
+                   "&fields[appStoreVersions]=versionString,appStoreState,releaseType,build").get("data", [])
+    version = None
+    for v in versions:
+        va = v["attributes"]
+        cur = (v.get("relationships", {}).get("build", {}).get("data") or {}).get("id")
+        print(f"version {va['versionString']}: state={va['appStoreState']} releaseType={va.get('releaseType')} buildId={cur}")
+        if va["appStoreState"] in EDITABLE and version is None:
+            version = v
+    if not version:
+        problems.append("no editable iOS version")
+
+    # In-app purchases
+    iaps = get(f"/apps/{app}/inAppPurchasesV2?limit=50&fields[inAppPurchases]=productId,name,state").get("data", [])
+    for i in iaps:
+        print(f"iap {i['attributes']['productId']}: state={i['attributes']['state']}")
+
+    # Open review submissions
+    subs = get(f"/reviewSubmissions?filter[app]={app}&filter[platform]=IOS&fields[reviewSubmissions]=state,submittedDate").get("data", [])
+    for s in subs:
+        print(f"reviewSubmission {s['id']}: state={s['attributes']['state']}")
+
+    if problems:
+        print("STOP: " + "; ".join(problems))
+        sys.exit(1 if mode == "submit" else 0)
+    if mode == "preflight":
+        print("PREFLIGHT OK: ready to submit")
+        return
+
+    # 1. Build + automatic release on the version
+    code, resp = call("PATCH", f"/appStoreVersions/{version['id']}", {"data": {
+        "type": "appStoreVersions", "id": version["id"],
+        "attributes": {"releaseType": "AFTER_APPROVAL"},
+        "relationships": {"build": {"data": {"type": "builds", "id": build["id"]}}}}})
+    print(f"set build {want} + AFTER_APPROVAL on version -> HTTP {code}" + ("" if code < 400 else f": {errors(resp)}"))
+    if code >= 400:
+        sys.exit(1)
+
+    # 2. In-app purchases (first ones go in with this version)
+    for i in iaps:
+        if i["attributes"]["state"] != "READY_TO_SUBMIT":
+            continue
+        code, resp = call("POST", "/inAppPurchaseSubmissions", {"data": {
+            "type": "inAppPurchaseSubmissions",
+            "relationships": {"inAppPurchaseV2": {"data": {"type": "inAppPurchases", "id": i["id"]}}}}})
+        print(f"submit iap {i['attributes']['productId']} -> HTTP {code}" + ("" if code < 400 else f": {errors(resp)}"))
+
+    # 3. Review submission with the version, then submit
+    sub = next((s for s in subs if s["attributes"]["state"] == "READY_FOR_REVIEW"), None)
+    if not sub:
+        code, resp = call("POST", "/reviewSubmissions", {"data": {
+            "type": "reviewSubmissions", "attributes": {"platform": "IOS"},
+            "relationships": {"app": {"data": {"type": "apps", "id": app}}}}})
+        print(f"create reviewSubmission -> HTTP {code}" + ("" if code < 400 else f": {errors(resp)}"))
+        if code >= 400:
+            sys.exit(1)
+        sub = resp["data"]
+    code, resp = call("POST", "/reviewSubmissionItems", {"data": {
+        "type": "reviewSubmissionItems",
+        "relationships": {
+            "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": sub["id"]}},
+            "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version["id"]}}}}})
+    print(f"add version to reviewSubmission -> HTTP {code}" + ("" if code < 400 else f": {errors(resp)}"))
+    if code >= 400 and code != 409:
+        sys.exit(1)
+    code, resp = call("PATCH", f"/reviewSubmissions/{sub['id']}", {"data": {
+        "type": "reviewSubmissions", "id": sub["id"], "attributes": {"submitted": True}}})
+    print(f"submit for review -> HTTP {code}" + ("" if code < 400 else f": {errors(resp)}"))
+    if code >= 400:
+        sys.exit(1)
+    print(f"SUBMITTED: reviewSubmission state={resp.get('data', {}).get('attributes', {}).get('state')}")
+    for i in get(f"/apps/{app}/inAppPurchasesV2?limit=50&fields[inAppPurchases]=productId,state").get("data", []):
+        print(f"iap {i['attributes']['productId']}: state={i['attributes']['state']}")
+
+
+main()
