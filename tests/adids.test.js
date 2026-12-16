@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   adIdsFor, AD_IDS, TEST_AD_IDS,
-  IOS_ADMOB_APP_ID_PLACEHOLDER, IOS_INTERSTITIAL_AD_ID_PLACEHOLDER, IOS_REWARDED_AD_ID_PLACEHOLDER,
+  IOS_ADMOB_APP_ID, IOS_INTERSTITIAL_AD_ID, IOS_REWARDED_AD_ID,
 } from '../adids.js';
 
 test('android keeps the real AdMob IDs exactly', () => {
@@ -13,15 +13,20 @@ test('android keeps the real AdMob IDs exactly', () => {
   });
 });
 
-test('ios uses the Google iOS test IDs as placeholders', () => {
-  assert.equal(IOS_ADMOB_APP_ID_PLACEHOLDER, 'ca-app-pub-3940256099942544~1458002511');
-  assert.equal(IOS_INTERSTITIAL_AD_ID_PLACEHOLDER, 'ca-app-pub-3940256099942544/4411468910');
-  assert.equal(IOS_REWARDED_AD_ID_PLACEHOLDER, 'ca-app-pub-3940256099942544/1712485313');
+test('ios uses the real AdMob IDs exactly', () => {
+  assert.equal(IOS_ADMOB_APP_ID, 'ca-app-pub-8274273901549014~9703244869');
+  assert.equal(IOS_INTERSTITIAL_AD_ID, 'ca-app-pub-8274273901549014/8082895649');
+  assert.equal(IOS_REWARDED_AD_ID, 'ca-app-pub-8274273901549014/2000848818');
   assert.deepEqual(adIdsFor('ios'), {
-    appId: IOS_ADMOB_APP_ID_PLACEHOLDER,
-    interstitial: IOS_INTERSTITIAL_AD_ID_PLACEHOLDER,
-    rewarded: IOS_REWARDED_AD_ID_PLACEHOLDER,
+    appId: IOS_ADMOB_APP_ID,
+    interstitial: IOS_INTERSTITIAL_AD_ID,
+    rewarded: IOS_REWARDED_AD_ID,
   });
+});
+
+test('ios live IDs are not Google test IDs', () => {
+  const i = adIdsFor('ios');
+  for (const id of Object.values(i)) assert.ok(!id.startsWith('ca-app-pub-3940256099942544'), id);
 });
 
 test('platforms never share ad unit IDs', () => {

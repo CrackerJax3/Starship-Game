@@ -99,23 +99,17 @@ To ship a new version, bump `MARKETING_VERSION` in `ios/App/App.xcodeproj/projec
 | `ASC_KEY_P8` | Whole contents of `AuthKey_XXXX.p8`, including `-----BEGIN/END PRIVATE KEY-----` |
 | `APPLE_TEAM_ID` | 10-character Team ID (developer.apple.com → Membership) |
 
-### 3. AdMob: replace the placeholder iOS IDs
-Until this is done the iOS app only shows Google **test** ads and earns nothing.
-1. AdMob → Apps → Add app → **iOS** (link it to the App Store listing once it exists).
-2. Create an **Interstitial** and a **Rewarded** ad unit for it.
-3. Replace the placeholders:
-   - `adids.js`: `IOS_ADMOB_APP_ID_PLACEHOLDER`, `IOS_INTERSTITIAL_AD_ID_PLACEHOLDER`,
-     `IOS_REWARDED_AD_ID_PLACEHOLDER` (you can drop the `_PLACEHOLDER` suffix and the TODO).
-   - `ios/App/App/Info.plist`: `GADApplicationIdentifier` (must equal the iOS app ID;
-     `tests/adids.test.js` checks they match). Remove the PLACEHOLDER comment.
-   - Update the expected iOS values in `tests/adids.test.js`.
-4. AdMob → Privacy & messaging: the GDPR message already exists for Android; add the
-   iOS app to it, and optionally create an **IDFA explainer** message.
-5. Add the iOS app to `app-ads.txt` coverage (same publisher ID, nothing to change if
-   `app-ads.txt` is already on the developer website).
-6. Optional: compare `SKAdNetworkItems` in `Info.plist` with Google's current list
-   (developers.google.com/admob/ios/quick-start → "Update your Info.plist"); it changes
-   occasionally.
+### 3. AdMob (done)
+The iOS app is in AdMob (listed there as "Starship Launch Game 2") with an Interstitial
+and a Rewarded ad unit. Their real IDs are in `adids.js` and `Info.plist`
+(`GADApplicationIdentifier`), and `tests/adids.test.js` checks they match.
+Left for later, all optional or after release:
+1. Once the app is live, AdMob → Apps → the iOS app → **Add store** to link the App
+   Store listing. Until then AdMob limits ad serving.
+2. AdMob → Privacy & messaging: add the iOS app to the existing GDPR message, and
+   optionally create an **IDFA explainer** message.
+3. Optional: compare `SKAdNetworkItems` in `Info.plist` with Google's current list
+   (developers.google.com/admob/ios/quick-start → "Update your Info.plist").
 
 ### 4. In-app purchases (App Store Connect → the app → Monetization → In-App Purchases)
 Create 9 **Non-Consumable** IAPs. The Product ID must match exactly:

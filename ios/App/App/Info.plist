@@ -22,9 +22,8 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
-	<!-- PLACEHOLDER: Google iOS TEST AdMob app ID. TODO: replace with the real iOS app ID once Jackson creates the iOS app in AdMob (see docs/IOS_RELEASE.md). -->
 	<key>GADApplicationIdentifier</key>
-	<string>ca-app-pub-3940256099942544~1458002511</string>
+	<string>ca-app-pub-8274273901549014~9703244869</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>

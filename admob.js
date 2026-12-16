@@ -11,8 +11,7 @@ import { interstitialAllowed, rewardedGapOk } from './adpolicy.js';
 import { adIdsFor } from './adids.js';
 
 // ─── AdMob IDs ────────────────────────────────────────────────────────────────
-// Per-platform IDs live in adids.js. Android uses the real IDs; iOS still uses
-// PLACEHOLDER (Google test) IDs until the iOS app exists in AdMob.
+// Per-platform IDs live in adids.js. Android and iOS both use their real IDs.
 const PLATFORM = Capacitor.getPlatform(); // 'android' | 'ios' | 'web'
 
 // Flip to true while developing so you never click your own live ads

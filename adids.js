@@ -7,15 +7,12 @@ export const ANDROID_ADMOB_APP_ID = 'ca-app-pub-8274273901549014~1769131441';
 export const ANDROID_INTERSTITIAL_AD_ID = 'ca-app-pub-8274273901549014/3745588362';
 export const ANDROID_REWARDED_AD_ID = 'ca-app-pub-8274273901549014/7407103952';
 
-// ─── iOS: PLACEHOLDER IDs ────────────────────────────────────────────────────
-// TODO: replace once Jackson creates the iOS app in AdMob (AdMob → Apps → Add
-// app → iOS), then create an interstitial and a rewarded ad unit for it. These
-// are Google's official iOS *test* IDs: they only ever serve test ads and earn
-// nothing. The app ID must also be replaced in ios/App/App/Info.plist
-// (GADApplicationIdentifier). See docs/IOS_RELEASE.md.
-export const IOS_ADMOB_APP_ID_PLACEHOLDER = 'ca-app-pub-3940256099942544~1458002511';
-export const IOS_INTERSTITIAL_AD_ID_PLACEHOLDER = 'ca-app-pub-3940256099942544/4411468910';
-export const IOS_REWARDED_AD_ID_PLACEHOLDER = 'ca-app-pub-3940256099942544/1712485313';
+// ─── iOS: real AdMob IDs (app "Starship Launch Game 2" in AdMob, ships as
+// Booster Catch). The app ID must match GADApplicationIdentifier in
+// ios/App/App/Info.plist; tests/adids.test.js checks that.
+export const IOS_ADMOB_APP_ID = 'ca-app-pub-8274273901549014~9703244869';
+export const IOS_INTERSTITIAL_AD_ID = 'ca-app-pub-8274273901549014/8082895649';
+export const IOS_REWARDED_AD_ID = 'ca-app-pub-8274273901549014/2000848818';
 
 // Google's official test ad units, used when USE_TEST_ADS is on in admob.js.
 export const TEST_AD_IDS = {
@@ -36,9 +33,9 @@ export const AD_IDS = {
     rewarded: ANDROID_REWARDED_AD_ID,
   },
   ios: {
-    appId: IOS_ADMOB_APP_ID_PLACEHOLDER,
-    interstitial: IOS_INTERSTITIAL_AD_ID_PLACEHOLDER,
-    rewarded: IOS_REWARDED_AD_ID_PLACEHOLDER,
+    appId: IOS_ADMOB_APP_ID,
+    interstitial: IOS_INTERSTITIAL_AD_ID,
+    rewarded: IOS_REWARDED_AD_ID,
   },
 };
 
