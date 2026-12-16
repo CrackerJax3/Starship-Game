@@ -55,7 +55,9 @@ jobs:
   ios:
     needs: secrets
     if: needs.secrets.outputs.ready == 'true'
-    runs-on: macos-latest
+    # macOS arm64 runners were out of capacity on Dec 16 (two runs never started);
+    # the Intel pool has the same Xcode via setup-xcode latest-stable.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
