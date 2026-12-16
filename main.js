@@ -2734,7 +2734,9 @@ window.addEventListener('load', () => {
   // the canvas HUD never draws its first frames in a fallback face.
   const startLoop = () => window.requestAnimationFrame((function main(currentFrame) {
     if (appActive && !adPlaying) {
-      if (!overlayVisible()) {
+      if (overlayVisible()) {
+        setThrust(false); // a menu opened mid-burn: the loop below stops, so end the engine sound here
+      } else {
         // update (pass in `deltaTime`: the time in seconds since the last frame, restricted by an upper bound of 100ms)
         game.Update(Math.min(currentFrame - previousFrame, MAX_FRAME) / 1000);
       }
