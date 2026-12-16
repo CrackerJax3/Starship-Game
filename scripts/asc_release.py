@@ -51,6 +51,10 @@ def errors(resp):
     out = []
     for e in resp.get("errors", []):
         out.append(f"{e.get('code')}: {e.get('title')} - {e.get('detail')}")
+        meta = e.get("meta") or {}
+        for k, errs in (meta.get("associatedErrors") or {}).items():
+            for a in errs:
+                out.append(f"  [{k}] {a.get('code')}: {a.get('title')} - {a.get('detail')}")
     return "; ".join(out) or json.dumps(resp)[:500]
 
 
@@ -62,7 +66,29 @@ def get(path):
     return resp
 
 
+def iaps(app):
+    """Show each in-app purchase's review details and try to submit it (no other change)."""
+    for i in get(f"/apps/{app}/inAppPurchasesV2?limit=50&fields[inAppPurchases]=productId,state,reviewNote").get("data", []):
+        pid, iid = i["attributes"]["productId"], i["id"]
+        locs = get(f"/inAppPurchasesV2/{iid}/inAppPurchaseLocalizations").get("data", [])
+        shot = get(f"/inAppPurchasesV2/{iid}/appStoreReviewScreenshot").get("data")
+        avail = get(f"/inAppPurchasesV2/{iid}/inAppPurchaseAvailability").get("data")
+        price = get(f"/inAppPurchasesV2/{iid}/iapPriceSchedule").get("data")
+        print(f"iap {pid}: state={i['attributes']['state']} locales={[l['attributes'].get('locale') for l in locs]} "
+              f"reviewShot={'yes' if shot else 'no'}"
+              f"{'(' + str((shot or {}).get('attributes', {}).get('assetDeliveryState', {}).get('state')) + ')' if shot else ''} "
+              f"availability={'yes' if avail else 'no'} priceSchedule={'yes' if price else 'no'}")
+        code, resp = call("POST", "/inAppPurchaseSubmissions", {"data": {
+            "type": "inAppPurchaseSubmissions",
+            "relationships": {"inAppPurchaseV2": {"data": {"type": "inAppPurchases", "id": iid}}}}})
+        print(f"  submit -> HTTP {code}" + ("" if code < 400 else f": {errors(resp)}"))
+        if code >= 400:
+            print("  raw: " + json.dumps(resp)[:1500])
+
+
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "iaps":
+        return iaps(os.environ["ASC_APP_ID"])
     if len(sys.argv) != 3 or sys.argv[1] not in ("preflight", "submit"):
         sys.exit(__doc__)
     mode, want = sys.argv[1], sys.argv[2]
