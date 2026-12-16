@@ -7,7 +7,7 @@ Android/Play build:
 |---|---|
 | Bundle ID | `com.crackerjax3.starshiplander` |
 | Display name | Starship Launch Game 2 |
-| Version (`MARKETING_VERSION`) | 2.0.1 |
+| Version (`MARKETING_VERSION`) | 1.0 (matches the App Store Connect version 1.0; Android stays 2.0.1) |
 | Build (`CURRENT_PROJECT_VERSION`) | 1 in the repo; CI sets it to the workflow run number |
 | Devices | iPhone only (iOS 15+); iPads can still install it and run it in iPhone mode |
 | Orientation | Portrait only, same as Android `screenOrientation="portrait"` |
@@ -20,10 +20,10 @@ Actions (`.github/workflows/ios-testflight.yml`). Never run `xcodebuild` or
 
 - `npx cap add ios` with **Swift Package Manager** (no CocoaPods). `@capacitor/ios`
   is pinned to 8.3.0 to match `@capacitor/core`, `@capacitor/android` and `@capacitor/cli`.
-- Xcode project: bundle ID, version 2.0.1, build 1, `OTHER_LDFLAGS = $(inherited) -ObjC`
+- Xcode project: bundle ID, version 1.0, build 1, `OTHER_LDFLAGS = $(inherited) -ObjC`
   (Google Mobile Ads recommends it; also keeps the Cordova IAP class from being stripped).
 - `ios/App/App/Info.plist`: display name, portrait orientation,
-  `UIRequiresFullScreen`, `GADApplicationIdentifier` (**placeholder**),
+  `UIRequiresFullScreen`, `GADApplicationIdentifier` (the real iOS AdMob app ID),
   `NSUserTrackingUsageDescription`, Google's `SKAdNetworkItems` list,
   `ITSAppUsesNonExemptEncryption = false` (no export compliance question on each upload).
 - App icon: single 1024×1024 `AppIcon` (no alpha) made from `public/favicon-512.png`.
@@ -32,8 +32,8 @@ Actions (`.github/workflows/ios-testflight.yml`). Never run `xcodebuild` or
   the generated `capacitor.config.json`/`config.xml` and the copied Cordova plugin
   sources stay out of git; `npx cap sync ios` recreates them (CI does this).
 - **Ads** (`admob.js`, new `adids.js`): ad unit IDs are chosen per platform.
-  Android keeps its real IDs unchanged. iOS uses Google's iOS test IDs as clearly
-  marked placeholders. The ad rules/caps in `adpolicy.js` are identical on both.
+  Android keeps its real IDs unchanged. iOS uses its real AdMob IDs
+  (`USE_TEST_ADS` in `admob.js` is `false`; a test checks it stays off). The ad rules/caps in `adpolicy.js` are identical on both.
   On iOS the App Tracking Transparency prompt is requested (via the AdMob plugin's
   `trackingAuthorizationStatus` / `requestTrackingAuthorization`) before
   `AdMob.initialize`; declining is fine, ads just aren't personalised.
@@ -70,7 +70,7 @@ artifact.
 
 The build number must always increase for the same version; the run number does that.
 To ship a new version, bump `MARKETING_VERSION` in `ios/App/App.xcodeproj/project.pbxproj`
-(both Debug and Release) to match Android's `versionName`.
+(both Debug and Release) and create the matching version in App Store Connect.
 
 ## Manual steps for Jackson
 
@@ -98,16 +98,19 @@ To ship a new version, bump `MARKETING_VERSION` in `ios/App/App.xcodeproj/projec
 | `ASC_KEY_P8` | Whole contents of `AuthKey_XXXX.p8`, including `-----BEGIN/END PRIVATE KEY-----` |
 | `APPLE_TEAM_ID` | 10-character Team ID (developer.apple.com → Membership) |
 
-### 3. AdMob: replace the placeholder iOS IDs
-Until this is done the iOS app only shows Google **test** ads and earns nothing.
-1. AdMob → Apps → Add app → **iOS** (link it to the App Store listing once it exists).
-2. Create an **Interstitial** and a **Rewarded** ad unit for it.
-3. Replace the placeholders:
-   - `adids.js`: `IOS_ADMOB_APP_ID_PLACEHOLDER`, `IOS_INTERSTITIAL_AD_ID_PLACEHOLDER`,
-     `IOS_REWARDED_AD_ID_PLACEHOLDER` (you can drop the `_PLACEHOLDER` suffix and the TODO).
-   - `ios/App/App/Info.plist`: `GADApplicationIdentifier` (must equal the iOS app ID;
-     `tests/adids.test.js` checks they match). Remove the PLACEHOLDER comment.
-   - Update the expected iOS values in `tests/adids.test.js`.
+### 3. AdMob: iOS IDs (done)
+The real iOS AdMob IDs are in the repo:
+
+| | ID |
+|---|---|
+| iOS app ID | `ca-app-pub-8274273901549014~9703244869` |
+| Interstitial | `ca-app-pub-8274273901549014/8082895649` |
+| Rewarded | `ca-app-pub-8274273901549014/2000848818` |
+
+- `adids.js`: `IOS_ADMOB_APP_ID`, `IOS_INTERSTITIAL_AD_ID`, `IOS_REWARDED_AD_ID`.
+- `ios/App/App/Info.plist`: `GADApplicationIdentifier` equals the iOS app ID
+  (`tests/adids.test.js` checks they match).
+- `SKAdNetworkItems` in `Info.plist` is Google's official AdMob list (50 IDs, checked by a test).
 4. AdMob → Privacy & messaging: the GDPR message already exists for Android; add the
    iOS app to it, and optionally create an **IDFA explainer** message.
 5. Add the iOS app to `app-ads.txt` coverage (same publisher ID, nothing to change if
