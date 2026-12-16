@@ -10,7 +10,8 @@ const OWNED_KEY = 'ownedProducts';
 const LEGACY_ADS_KEY = 'adsRemoved'; // pre-catalog cache; still read and written
 
 // Friendly text shown to players. Technical detail goes to the console and
-// to analytics, never to the player.
+// to analytics; store failures also end with a short code in brackets so a
+// screenshot from a tester tells us which step failed.
 const MSG = {
   web: 'Purchases are only available in the mobile app for now.',
   storeDown: 'The store isn\'t available right now. Check your connection and try again in a moment.',
@@ -86,6 +87,8 @@ let _store = null;
 let _storePlatform = null; // CdvPurchase.Platform value for this device
 let _storeInitialized = false;
 let _storeInitError = null;
+let _initStarted = false;
+const INIT_WAIT_MS = 15000;
 const _loaded = new Map(); // catalog ID -> CdvPurchase product
 
 function productOwned(product) {
@@ -138,10 +141,14 @@ export function initPurchases(onStatusChange) {
   if (!NATIVE) return;
 
   const init = () => {
+    if (_initStarted) return;
     if (!window.CdvPurchase) {
+      _storeInitError = 'plugin_missing';
       console.warn('cordova-plugin-purchase not available — IAP disabled');
       return;
     }
+    _initStarted = true;
+    _storeInitError = null;
     const { store, ProductType, Platform } = window.CdvPurchase;
     // App Store on iOS, Google Play on Android; same product IDs on both.
     _storePlatform = purchasePlatformFor(PLATFORM, Platform);
@@ -182,9 +189,18 @@ export function initPurchases(onStatusChange) {
     // Once receipts are loaded, make the cache match the store.
     when.receiptsReady?.(() => setTimeout(() => reconcile(true), 1500));
 
+    // If the native side never answers, say so instead of waiting forever.
+    setTimeout(() => {
+      if (!_storeInitialized && !_storeInitError) _storeInitError = 'init_timeout';
+    }, INIT_WAIT_MS);
+
     store.initialize([_storePlatform])
-      .then(() => {
+      .then((errors) => {
         _storeInitialized = true;
+        if (Array.isArray(errors) && errors.length) {
+          _storeInitError = `init_${errors.map((e) => e?.code).join('_')}`;
+          console.warn('IAP init errors:', errors);
+        }
         Object.keys(PRODUCTS).forEach((id) => {
           const p = storeProduct(id);
           if (p && !_loaded.has(id)) _loaded.set(id, p);
@@ -203,7 +219,33 @@ export function initPurchases(onStatusChange) {
     init();
   } else {
     document.addEventListener('deviceready', init, { once: true });
+    // Belt and braces: if deviceready already fired, pick the plugin up anyway.
+    let tries = 0;
+    const poll = setInterval(() => {
+      tries += 1;
+      if (_initStarted) { clearInterval(poll); return; }
+      if (window.CdvPurchase) { clearInterval(poll); init(); return; }
+      if (tries >= 40) { clearInterval(poll); init(); } // records plugin_missing
+    }, 250);
   }
+}
+
+// Wait (briefly) for the store to finish starting up.
+function waitForInit(ms = INIT_WAIT_MS) {
+  return new Promise((resolve) => {
+    if (_storeInitialized || _storeInitError) { resolve(); return; }
+    const deadline = Date.now() + ms;
+    const check = setInterval(() => {
+      if (_storeInitialized || _storeInitError || Date.now() >= deadline) {
+        clearInterval(check);
+        resolve();
+      }
+    }, 250);
+  });
+}
+
+function withCode(msg, code) {
+  return code ? `${msg} (${String(code).slice(0, 40)})` : msg;
 }
 
 // Wait for a product to load (short so a button never feels stuck).
@@ -230,12 +272,15 @@ export async function purchase(id) {
     track('iap_fail', { product: id, reason: 'not_on_platform' });
     return MSG.notAvailable;
   }
+  if (!_store) await waitForInit(4000);
   if (!window.CdvPurchase || !_store) {
-    track('iap_fail', { product: id, reason: 'plugin_missing' });
-    return MSG.storeDown;
+    const reason = window.CdvPurchase ? (_storeInitError || 'store_not_started') : 'plugin_missing';
+    track('iap_fail', { product: id, reason });
+    return withCode(MSG.storeDown, reason);
   }
 
   track('iap_start', { product: id });
+  await waitForInit();
   const product = await waitForProduct(id);
 
   // Already owned (e.g. restored just now): nothing to buy.
@@ -249,7 +294,8 @@ export async function purchase(id) {
       || (!_storeInitialized ? 'store_not_initialized' : `product_unavailable_state_${product?.state ?? 'none'}`);
     console.warn('IAP unavailable:', id, reason);
     track('iap_fail', { product: id, reason: String(reason).slice(0, 90) });
-    return _storeInitialized ? MSG.notAvailable : MSG.storeDown;
+    const code = _storeInitError || (_storeInitialized ? `no_product_${product?.state ?? 'none'}` : 'init_pending');
+    return withCode(_storeInitialized ? MSG.notAvailable : MSG.storeDown, code);
   }
 
   try {
@@ -261,7 +307,7 @@ export async function purchase(id) {
       }
       console.warn('IAP order error:', err.code, err.message);
       track('iap_fail', { product: id, reason: `order_${err.code}` });
-      return MSG.failed;
+      return withCode(MSG.failed, `order_${err.code}`);
     }
     return null;
   } catch (e) {
@@ -279,7 +325,7 @@ export function purchaseRemoveAds() {
 // a visible "Restore Purchases" button, so the UI offers one on every platform.
 export async function restorePurchases() {
   if (!NATIVE) return MSG.web;
-  if (!_store) return MSG.storeDown;
+  if (!_store) return withCode(MSG.storeDown, _storeInitError || 'store_not_started');
   track('iap_restore');
   try {
     const err = await _store.restorePurchases?.();
