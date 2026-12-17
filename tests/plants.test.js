@@ -65,7 +65,7 @@ test('plants: about 20-30 on screen, none once the camera is high', () => {
 
 test('plants: all types and their 3 variants are used', () => {
   const used = new Set(placePlants().map((p) => `${p.type}${p.variant}`));
-  Object.keys(VARIANT_H).forEach((type) => {
+  Object.keys(VARIANT_H).filter((type) => type !== 'xmas').forEach((type) => { // xmas: holiday-only, one variant
     assert.equal(VARIANT_H[type].length, 3);
     assert.equal(VARIANT_W[type].length, 3);
     for (let v = 0; v < 3; v += 1) assert.ok(used.has(`${type}${v}`), `${type}${v} unused`);

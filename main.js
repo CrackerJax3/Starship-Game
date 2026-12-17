@@ -34,6 +34,7 @@ import {
 import { crashReason, tiltOff, CAPTURE_HALF_PX } from './crash.js';
 import { PadFx } from './launchfx.js';
 import { Plants } from './plants.js';
+import { isHolidaySeason } from './season.js';
 import { LaunchGate, clearHeldInput } from './launch.js';
 import {
   initPurchases, purchaseRemoveAds, isAdsRemoved, getPrice, ownedProducts, onOwnershipChange,
@@ -607,6 +608,7 @@ class Game {
     this.plants = new Plants({
       dpr: () => dpr,
       keepOut: () => ({ x: joystickCenter.x, y: joystickCenter.y, r: joystickRadius * 1.3 + 8 }),
+      holiday: isHolidaySeason(),
     });
     this.scene.add(this.plants);
     const launchpad = new GameObject(0, 300, 0, Images.launchpad);

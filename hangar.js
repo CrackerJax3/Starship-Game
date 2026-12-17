@@ -82,7 +82,7 @@ function renderGrid() {
     const status = document.createElement('span');
     status.className = 'hangar-card-status';
     if (v.id === current.id) status.textContent = 'Equipped';
-    else if (isUnlocked(v)) status.textContent = v.medal ? 'Earned' : 'Owned';
+    else if (isUnlocked(v)) status.textContent = v.medal ? 'Earned' : (v.season ? 'Holiday, free' : 'Owned');
     else if (v.medal) status.textContent = `${MEDAL_INFO[v.medal].icon} ${medalRequirement(v)}`;
     else status.textContent = priceLabel(v.product);
     card.append(thumb, name, status);

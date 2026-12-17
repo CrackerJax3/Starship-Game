@@ -61,13 +61,23 @@ export const VARIANT_H = {
   yucca: [30, 62, 26], // yucca rosette, flowering yucca, agave
   oats: [46, 56, 40], // sea oats, dense sea oats, tall grass clump
   scrub: [20, 26, 22], // low scrub, round bush, flowering scrub (sea ox-eye)
+  xmas: [104], // decorated Christmas tree (holiday season only)
 };
 export const VARIANT_W = {
   palm: [108, 74, 56],
   yucca: [40, 40, 54],
   oats: [46, 50, 52],
   scrub: [50, 40, 46],
+  xmas: [64],
 };
+
+// Holiday season only: a decorated tree on the grass left of the tower, in front of the palm, in the
+// mid layer so it stays put on screen while the stick and tower stay clear.
+export const HOLIDAY_ANCHORS = [
+  {
+    type: 'xmas', variant: 0, layer: 1, x: -150, depth: 16, flip: false,
+  },
+];
 
 // Near-pad composition (fixed so the phone view, about +-180 px, always has a
 // palm and some low plants on both sides of the stick).
@@ -158,9 +168,10 @@ function plantAt(type, variant, layer, x, y, rng, flip) {
 }
 
 // Deterministic plant list, sorted back to front (far -> near, then by y).
-export function placePlants(seed = PLANT_SEED) {
+export function placePlants(seed = PLANT_SEED, { holiday = false } = {}) {
   const rng = mulberry32(seed);
   const out = ANCHORS.map((a) => plantAt(a.type, a.variant, a.layer, a.x, surfaceY(a.x) + a.depth, rng, a.flip));
+  const extra = holiday ? HOLIDAY_ANCHORS.map((a) => plantAt(a.type, a.variant, a.layer, a.x, surfaceY(a.x) + a.depth, () => 0.5, a.flip)) : [];
   LAYERS.forEach((layer, li) => {
     const [g0, g1] = GAPS[layer.name];
     let x = STRIP_MIN_X + rng() * g1;
@@ -188,7 +199,7 @@ export function placePlants(seed = PLANT_SEED) {
       x += g0 + rng() * (g1 - g0);
     }
   });
-  return out.sort((a, b) => (a.layer - b.layer) || (a.y - b.y));
+  return out.concat(extra).sort((a, b) => (a.layer - b.layer) || (a.y - b.y));
 }
 
 // Screen x of a plant: the mid layer is locked to the world, far drifts
@@ -527,8 +538,54 @@ function scrub(ctx, lumps, flowers) {
   });
 }
 
+// Christmas tree: three stacked tiers, a trunk, a gold star, baubles and a
+// swag of lights. Baked once like every plant, so it costs nothing per frame.
+const XMAS_LIGHTS = ['#ff3b3b', '#ffd23b', '#3bdc6e', '#3b8bff'];
+function xmasTree(ctx) {
+  ctx.beginPath();
+  ctx.rect(-5, -12, 10, 12);
+  paint(ctx, C.trunk, C.trunkLine);
+  const tiers = [[-12, 30, 34], [-36, 24, 30], [-58, 17, 28]]; // [baseY, halfW, height]
+  tiers.forEach(([y, hw, th]) => {
+    ctx.beginPath();
+    ctx.moveTo(-hw, y);
+    ctx.quadraticCurveTo(0, y + 5, hw, y);
+    ctx.lineTo(0, y - th);
+    ctx.closePath();
+    paint(ctx, '#1d7a3a', '#0d4a22');
+  });
+  // light swags across each tier
+  tiers.forEach(([y, hw, th], t) => {
+    const n = 5 - t;
+    for (let i = 0; i < n; i += 1) {
+      const f = (i + 0.5) / n;
+      const x = -hw * 0.8 + f * hw * 1.6;
+      const yy = y - th * 0.3 + Math.sin(f * Math.PI) * 4;
+      ctx.beginPath();
+      ctx.arc(x, yy, 2.4, 0, Math.PI * 2);
+      ctx.fillStyle = XMAS_LIGHTS[(i + t) % XMAS_LIGHTS.length];
+      ctx.shadowColor = ctx.fillStyle;
+      ctx.shadowBlur = 4;
+      ctx.fill();
+    }
+  });
+  ctx.shadowBlur = 0;
+  // star
+  ctx.beginPath();
+  for (let i = 0; i < 10; i += 1) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    const r = i % 2 ? 3.2 : 7.5;
+    const x = Math.cos(a) * r;
+    const y = -90 + Math.sin(a) * r;
+    if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+  }
+  ctx.closePath();
+  paint(ctx, '#ffd23b', '#b38a10', 1);
+}
+
 // Every variant draws with its anchor (base centre) at the origin, up = -y.
 const ART = {
+  xmas: [xmasTree],
   palm: [
     (ctx) => featherPalm(ctx, PALM_SIZE[0], 1),
     (ctx) => featherPalm(ctx, PALM_SIZE[1], -0.45),
@@ -592,9 +649,9 @@ export class Plants {
   // dpr(): current device pixel ratio; keepOut(): the on-screen stick
   // circle {x, y, r} in CSS px, or null.
   constructor({
-    dpr = () => 1, keepOut = () => null, seed = PLANT_SEED,
+    dpr = () => 1, keepOut = () => null, seed = PLANT_SEED, holiday = false,
   } = {}) {
-    this.plants = placePlants(seed);
+    this.plants = placePlants(seed, { holiday });
     this.topY = plantsTopY(this.plants);
     this.dpr = dpr;
     this.keepOut = keepOut;

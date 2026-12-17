@@ -2,6 +2,7 @@ import { isOwned } from './inapppurchase.js';
 import { COSMETICS_BUNDLE } from './products.js';
 import { track } from './analytics.js';
 import { bestMedal, atLeast, MEDAL_INFO } from './medals.js';
+import { isHolidaySeason } from './season.js';
 
 // Cosmetics change only how things look, never how they fly, so leaderboard
 // times stay comparable.
@@ -14,12 +15,18 @@ import { bestMedal, atLeast, MEDAL_INFO } from './medals.js';
 // medal (normal runs, see medals.js) reaches that tier. Never sold, and not
 // part of the store bundle. `ribbon`: optional colours painted as bands across
 // the hull (see paintRibbon), so a medal livery reads differently from a store one.
+// `season: 'holiday'` variants are free, shown only Dec 1 to Jan 6 (season.js),
+// and never sold. `stripes`: repeating bands along the hull (candy cane).
+// `lights`: a string of coloured bulbs painted along the hull.
 
 export const SLOTS = [
   { id: 'starship', name: 'Starship' },
   { id: 'booster', name: 'Booster' },
   { id: 'starlink', name: 'Payload' },
 ];
+
+// Bulb colours for holiday string lights.
+const LIGHTS = ['#ff3b3b', '#ffd23b', '#3bdc6e', '#3b8bff'];
 
 export const VARIANTS = [
   { id: 'starship_default', slot: 'starship', name: 'Factory' },
@@ -32,14 +39,24 @@ export const VARIANTS = [
     id: 'starship_medal_gold', slot: 'starship', name: 'Gold Medal', medal: 'gold', palette: { dark: '#6e3a12', light: '#f4c69c' }, glow: '#ff8a3d', ribbon: ['#d0142c', '#ffffff', '#1f46c8'],
   },
 
+  {
+    id: 'starship_holiday', slot: 'starship', name: 'Candy Cane', season: 'holiday', palette: { dark: '#9aa3ad', light: '#ffffff' }, stripes: ['#d0142c'], lights: LIGHTS,
+  },
+
   { id: 'booster_default', slot: 'booster', name: 'Factory' },
   { id: 'booster_gold', slot: 'booster', name: 'Gold Foil', product: 'skin_booster_gold', palette: { dark: '#3d2a00', light: '#ffd65c' } },
   { id: 'booster_midnight', slot: 'booster', name: 'Midnight', product: 'skin_booster_midnight', palette: { dark: '#04060c', light: '#45577d' } },
   { id: 'booster_medal_silver', slot: 'booster', name: 'Silver Medal', medal: 'silver', palette: { dark: '#4a5d75', light: '#e6f4ff' }, glow: '#a8dcff' },
+  {
+    id: 'booster_holiday', slot: 'booster', name: 'Evergreen', season: 'holiday', palette: { dark: '#0b3d1e', light: '#6ad694' }, lights: LIGHTS,
+  },
 
   { id: 'starlink_default', slot: 'starlink', name: 'Standard' },
   { id: 'starlink_gold', slot: 'starlink', name: 'Gold', product: 'skin_starlink_gold', palette: { dark: '#6b4a00', light: '#ffe27a' } },
   { id: 'starlink_neon', slot: 'starlink', name: 'Neon', product: 'skin_starlink_neon', palette: { dark: '#00a0c8', light: '#b8fbff' }, glow: '#3cf2ff' },
+  {
+    id: 'starlink_holiday', slot: 'starlink', name: 'Ornament', season: 'holiday', palette: { dark: '#7a0a14', light: '#ff8f8f' }, glow: '#ffd23b',
+  },
 ];
 
 const EQUIP_KEY = 'equippedCosmetics';
@@ -50,20 +67,25 @@ export function variant(id) {
   return VARIANTS.find((v) => v.id === id) || null;
 }
 
-export function variantsFor(slot) {
-  return VARIANTS.filter((v) => v.slot === slot);
+function available(v, now) {
+  return v.season !== 'holiday' || isHolidaySeason(now);
+}
+
+export function variantsFor(slot, now = new Date()) {
+  return VARIANTS.filter((v) => v.slot === slot && available(v, now));
 }
 
 function defaultFor(slot) {
-  return VARIANTS.find((v) => v.slot === slot && !v.product && !v.medal);
+  return VARIANTS.find((v) => v.slot === slot && !v.product && !v.medal && !v.season);
 }
 
 function owns(v) {
   return isOwned(v.product) || isOwned(COSMETICS_BUNDLE);
 }
 
-export function isUnlocked(v) {
+export function isUnlocked(v, now = new Date()) {
   if (!v) return false;
+  if (v.season) return available(v, now);
   if (v.medal) return atLeast(bestMedal(), v.medal);
   return !v.product || owns(v);
 }
@@ -170,6 +192,52 @@ function paintRibbon(ctx, h, x0, x1, colours) {
   ctx.restore();
 }
 
+// Candy-cane bands repeating along the hull between x0 and x1.
+function paintStripes(ctx, h, x0, x1, colours) {
+  if (!colours?.length) return;
+  const len = x1 - x0;
+  const band = Math.max(2, Math.round(len * 0.045));
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-atop';
+  let i = 0;
+  for (let x = x0 + band; x < x1 - band; x += band * 2) {
+    ctx.fillStyle = colours[i % colours.length];
+    ctx.fillRect(x, 0, band, h);
+    i += 1;
+  }
+  ctx.restore();
+}
+
+// A string of bulbs swagged along the hull between x0 and x1, painted only
+// over opaque pixels so they sit on the vehicle.
+function paintLights(ctx, h, x0, x1, colours) {
+  if (!colours?.length) return;
+  const len = x1 - x0;
+  const step = Math.max(6, len * 0.06);
+  const r = Math.max(1.1, h * 0.055);
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-atop';
+  let i = 0;
+  for (let x = x0 + step / 2; x < x1 - step / 3; x += step) {
+    const y = h * (0.5 + 0.22 * Math.sin((i * Math.PI) / 2));
+    ctx.fillStyle = colours[i % colours.length];
+    ctx.shadowColor = colours[i % colours.length];
+    ctx.shadowBlur = r * 2.5;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    i += 1;
+  }
+  ctx.restore();
+}
+
+function decorate(ctx, h, x0, x1, v) {
+  if (!v) return;
+  paintStripes(ctx, h, x0, x1, v.stripes);
+  paintRibbon(ctx, h, x0, x1, v.ribbon);
+  paintLights(ctx, h, x0, x1, v.lights);
+}
+
 // Apply a variant to a single sprite. Returns the base image when nothing to do.
 function skin(base, v) {
   if (!v || (!v.palette && !v.src) || !loaded(base)) return base;
@@ -179,7 +247,7 @@ function skin(base, v) {
   try {
     const c = canvasFrom(base);
     recolour(c.getContext('2d'), c.width, c.height, 0, c.width, v.palette);
-    paintRibbon(c.getContext('2d'), c.height, 0, c.width, v.ribbon);
+    decorate(c.getContext('2d'), c.height, 0, c.width, v);
     return v.glow ? withGlow(c, v.glow) : c;
   } catch (e) {
     console.warn('Cosmetic recolour failed:', e); // e.g. tainted canvas
@@ -212,7 +280,8 @@ function skinFullStack(base, shipV, boosterV) {
     const ctx = c.getContext('2d');
     if (boosterV?.palette) recolour(ctx, c.width, c.height, 0, FULLSTACK_SPLIT_X, boosterV.palette);
     if (shipV?.palette) recolour(ctx, c.width, c.height, FULLSTACK_SPLIT_X, c.width, shipV.palette);
-    paintRibbon(ctx, c.height, FULLSTACK_SPLIT_X, c.width, shipV?.ribbon);
+    decorate(ctx, c.height, 0, FULLSTACK_SPLIT_X, boosterV);
+    decorate(ctx, c.height, FULLSTACK_SPLIT_X, c.width, shipV);
     return c;
   } catch (e) {
     console.warn('Cosmetic recolour failed:', e);
