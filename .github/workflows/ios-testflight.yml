@@ -167,10 +167,11 @@ jobs:
           sed -i '' -E "s/CURRENT_PROJECT_VERSION = [^;]+;/CURRENT_PROJECT_VERSION = ${BUILD_NUMBER};/g" App.xcodeproj/project.pbxproj
           grep -E "CURRENT_PROJECT_VERSION|MARKETING_VERSION" App.xcodeproj/project.pbxproj | sort -u
 
-      # Archive with automatic signing (development profile). Apple only creates
-      # development profiles when the team has at least one registered device;
-      # a placeholder device "CI placeholder (GitHub Actions iOS signing)" is
-      # registered for that. Export below re-signs for App Store Connect.
+      # Archive unsigned. Automatic signing at archive time makes each fresh
+      # runner create a new Apple Development certificate, and the team hit
+      # Apple's certificate limit (run 24). Instead the embedded frameworks get
+      # a placeholder ad-hoc signature (no certificate needed) and the export
+      # below signs everything for App Store Connect with the API key.
       - name: Archive
         working-directory: ios/App
         run: |
@@ -185,11 +186,26 @@ jobs:
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-            CODE_SIGN_STYLE=Automatic \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             > "$RUNNER_TEMP/xcodebuild-archive.log" 2>&1 \
             || { grep -E "error:" "$RUNNER_TEMP/xcodebuild-archive.log" | head -50; tail -80 "$RUNNER_TEMP/xcodebuild-archive.log"; echo "::error::Archive failed; full log in the xcodebuild-logs artifact"; exit 1; }
           tail -5 "$RUNNER_TEMP/xcodebuild-archive.log"
+
+      # Give every embedded framework a placeholder ad-hoc signature so the
+      # App Store export replaces it with the distribution signature. Without
+      # this, GoogleMobileAds and UserMessagingPlatform reach Apple unsigned
+      # (ITMS 90035, run 3).
+      - name: Placeholder-sign embedded frameworks
+        run: |
+          APP=$(ls -d "$ARCHIVE_PATH"/Products/Applications/*.app | head -1)
+          if [ -d "$APP/Frameworks" ]; then
+            find "$APP/Frameworks" -maxdepth 1 \( -name '*.framework' -o -name '*.dylib' \) -print0 \
+              | while IFS= read -r -d '' f; do codesign --force --sign - --timestamp=none "$f"; echo "signed $f"; done
+          fi
+          codesign --force --sign - --timestamp=none --preserve-metadata=identifier "$APP"
 
       - name: Export IPA
         run: |
@@ -226,6 +242,16 @@ jobs:
           IPA=$(ls "$EXPORT_PATH"/*.ipa 2>/dev/null | head -1)
           test -n "$IPA" || { echo "::error::Export produced no IPA; see the xcodebuild log artifact"; exit 1; }
           echo "IPA_PATH=$IPA" >> "$GITHUB_ENV"
+          # Fail here, before upload, if anything inside is not distribution-signed.
+          CHECK="$RUNNER_TEMP/ipacheck"; rm -rf "$CHECK"; mkdir -p "$CHECK"
+          unzip -q "$IPA" -d "$CHECK"
+          bad=0
+          for f in "$CHECK"/Payload/*.app "$CHECK"/Payload/*.app/Frameworks/*; do
+            auth=$(codesign -dvv "$f" 2>&1 | grep -m1 '^Authority=' || true)
+            echo "$(basename "$f"): ${auth:-no signature}"
+            case "$auth" in *"Apple Distribution"*|*"iPhone Distribution"*) ;; *) bad=1 ;; esac
+          done
+          [ "$bad" = 0 ] || { echo "::error::Some code in the IPA is not signed for distribution"; exit 1; }
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
