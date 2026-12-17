@@ -34,7 +34,6 @@ import {
 import { crashReason, tiltOff, CAPTURE_HALF_PX } from './crash.js';
 import { PadFx } from './launchfx.js';
 import { Plants } from './plants.js';
-import { knobCueAngle, chevronPoints } from './stick.js';
 import { LaunchGate, clearHeldInput } from './launch.js';
 import {
   initPurchases, purchaseRemoveAds, isAdsRemoved, getPrice, ownedProducts, onOwnershipChange,
@@ -226,7 +225,6 @@ function setPosition(e) {
 // while the keyboard is in use. When nobody is touching it, it shrinks to a
 // small faint ring (smaller still in space) so it doesn't cover the view.
 let stickVis = 0; // 0 hidden .. 1 shown (eased)
-let stickActive = 0; // 0 idle .. 1 being touched (eased)
 let stickLastT = 0;
 function joystickWanted(game) {
   if (overlayVisible() || game.won || game.crashHold) return false;
@@ -235,54 +233,34 @@ function joystickWanted(game) {
   return true;
 }
 // Current drawn radius of the base (used by the flip hint too).
-function stickDrawRadius(game) {
-  const idle = game.ship.y < -15000 ? 0.5 : 0.62;
-  return joystickRadius * (idle + (1 - idle) * stickActive);
+// One fixed size: the stick no longer grows and shrinks as you touch it
+// (that constant resizing read as bobbing and cost redraws).
+function stickDrawRadius() {
+  return joystickRadius * 0.62;
 }
-function renderJoystick(game, engineFiring) {
+// Plain stick: one ring and one knob, no glow, halo, arrows or easing, so
+// it stays still on screen and costs almost nothing to draw.
+function renderJoystick(game) {
   const now = performance.now();
   const dt = Math.min(0.1, (now - (stickLastT || now)) / 1000);
   stickLastT = now;
   const show = joystickWanted(game);
   stickVis += ((show ? 1 : 0) - stickVis) * Math.min(1, dt * 10);
   const touching = show && Input.MouseDown;
-  stickActive += ((touching ? 1 : 0) - stickActive) * Math.min(1, dt * 14);
   if (stickVis < 0.02) return;
-  const R = stickDrawRadius(game);
+  const R = stickDrawRadius();
   const cx = joystickCenter.x;
   const cy = joystickCenter.y;
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.globalAlpha = stickVis * (0.7 + 0.3 * stickActive);
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  // Base: faint dark fill + thin light ring over a thin dark ring, so it
-  // reads on bright sky, black space and the plume running underneath.
+  ctx.globalAlpha = stickVis * 0.8;
   ctx.beginPath();
   ctx.arc(cx, cy, R, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(8, 14, 26, 0.16)';
+  ctx.fillStyle = 'rgba(8, 14, 26, 0.18)';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.28)';
-  ctx.lineWidth = 3.5;
-  ctx.stroke();
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 2;
   ctx.stroke();
-  // thrust tick at the top of the ring
-  const tick = chevronPoints(cx, cy - R * 0.8, -Math.PI / 2, Math.max(6, R * 0.13));
-  const strokePath = (pts, dark, light, w) => {
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i].x, pts[i].y);
-    ctx.strokeStyle = dark;
-    ctx.lineWidth = w + 2;
-    ctx.stroke();
-    ctx.strokeStyle = light;
-    ctx.lineWidth = w;
-    ctx.stroke();
-  };
-  strokePath(tick, 'rgba(0, 0, 0, 0.25)', 'rgba(255, 255, 255, 0.55)', 1.5);
-  // Knob: offset scaled with the drawn size so it stays inside the base
   let tx = cx;
   let ty = cy;
   if (touching && Input.x !== undefined) {
@@ -290,30 +268,12 @@ function renderJoystick(game, engineFiring) {
     tx = cx + (Input.x - cx) * k;
     ty = cy + (Input.y - cy) * k;
   }
-  const tr = R * 0.42;
-  if (engineFiring) {
-    // firing cue: a soft warm halo ring just outside the knob
-    ctx.beginPath();
-    ctx.arc(tx, ty, tr + 4, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(255, 196, 140, 0.28)';
-    ctx.lineWidth = 6;
-    ctx.stroke();
-  }
   ctx.beginPath();
-  ctx.arc(tx, ty, tr, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(14, 22, 38, 0.32)'; // dark backing under the frosted face
+  ctx.arc(tx, ty, R * 0.42, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
   ctx.fill();
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.32)';
-  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
   ctx.stroke();
-  ctx.strokeStyle = engineFiring ? 'rgba(255, 226, 190, 0.95)' : 'rgba(255, 255, 255, 0.85)';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  // direction cue on the knob
-  const cue = knobCueAngle(tx - cx, ty - cy, R);
-  strokePath(chevronPoints(tx, ty, cue, tr * 0.5), 'rgba(0, 0, 0, 0.3)', 'rgba(255, 255, 255, 0.92)', 2);
   ctx.restore();
 }
 
@@ -437,25 +397,10 @@ function drawPill(x, y, w, h, alpha = 0.45) {
   ctx.fill();
   ctx.restore();
 }
-// Stroke the current path with a soft coloured glow: a few wide, faint
-// passes under the line. Same look as shadowBlur, but shadowBlur re-blurs the
-// whole shape every frame, which drops frames on iPhone during the landing.
-function glowStroke(rgb, alpha, width, glow) {
-  ctx.shadowBlur = 0;
-  ctx.shadowColor = 'transparent';
-  [[1, 0.07], [0.62, 0.12], [0.3, 0.2]].forEach(([f, a]) => {
-    ctx.strokeStyle = `rgba(${rgb},${a * alpha})`;
-    ctx.lineWidth = width + glow * 2 * f;
-    ctx.stroke();
-  });
-  ctx.strokeStyle = `rgba(${rgb},${alpha})`;
-  ctx.lineWidth = width;
-  ctx.stroke();
-}
-// Pop in (first 250ms), then a gentle pulse.
+// Pop in (first 250ms), then hold still.
 function alertPulse(ageMs) {
   if (ageMs < 250) return 1.25 - 0.25 * (ageMs / 250);
-  return 1 + 0.05 * Math.sin(((ageMs - 250) / 1000) * Math.PI * 2 * 1.6);
+  return 1;
 }
 // Height of the pill drawAlert() would draw for these lines.
 // Pixel size from a canvas font string ("bold 26px 'Rajdhani', ...").
@@ -1465,7 +1410,7 @@ class Game {
       const { len, D } = plumeSize(sh, kind, throttle, air);
       // billowing smoke along the tail of the plume, only low in the atmosphere
       const low = Math.max(0, Math.min(1, (air - 0.55) / 0.35));
-      if (low > 0 && Math.random() < deltaTime * 45 * low * throttle) {
+      if (low > 0 && Math.random() < deltaTime * 20 * low * throttle) {
         const at = sh.image.width * 0.48 + len * (0.35 + Math.random() * 0.65);
         this.fx.exhaustSmoke(sh.x + Math.cos(back) * at, sh.y + Math.sin(back) * at, back, low, D / 40);
       }
@@ -1492,9 +1437,9 @@ class Game {
     return `${m}:${s}`;
   }
 
-  // Landing target: a pulsing ring plus four corner brackets. Blue while
-  // outside the capture window, amber when the position is good but the
-  // tilt isn't (with the tilt shown), green when a catch would happen now.
+  // Landing target: one steady ring. White while you line up, green when a
+  // catch would happen now. No pulse, glow or moving brackets: those redrew
+  // big soft strokes every frame right when the landing needs smooth frames.
   renderLandingRing() {
     const cf = this.catchFlash;
     if (cf) {
@@ -1505,7 +1450,9 @@ class Game {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.beginPath();
         ctx.arc(cf.x + this.Camera.x, cf.y + this.Camera.y, 90 * (1 + 0.7 * k), 0, Math.PI * 2);
-        glowStroke('80,255,140', 1 - k, 6 * (1 - k) + 1, 20);
+        ctx.strokeStyle = `rgba(80,255,140,${1 - k})`;
+        ctx.lineWidth = 6 * (1 - k) + 1;
+        ctx.stroke();
         ctx.restore();
       }
     }
@@ -1518,39 +1465,22 @@ class Game {
       && Math.abs(this.ship.y - this.objective.y) < CAPTURE_HALF_PX;
     const tilt = Math.round(tiltOff(this.ship.rotation));
     const inside = posOk && this.ship.rotation > 220 && this.ship.rotation < 320;
-    let rgb = '120,210,255';
-    if (inside) rgb = '80,255,140';
-    else if (posOk) rgb = '255,200,80';
-    const now = performance.now();
-    const pulse = 0.6 + 0.4 * Math.sin(now / (inside ? 120 : 250));
+    const color = inside ? 'rgb(80,255,140)' : 'rgba(255,255,255,0.85)';
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const ringA = 0.5 + 0.45 * pulse;
     ctx.beginPath();
-    ctx.arc(x, y, r * (0.95 + 0.05 * pulse), 0, Math.PI * 2);
-    glowStroke(rgb, ringA, 5, 18);
-    // corner brackets: close in and turn slowly while locked (one path, so
-    // the glow is drawn once for all four)
-    const b = r * (inside ? 1.18 : 1.4 + 0.06 * Math.sin(now / 300));
-    const arm = r * 0.32;
-    const spin = inside ? (now / 2000) % (Math.PI * 2) : 0;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    for (let i = 0; i < 4; i += 1) {
-      const a = spin + (i * Math.PI) / 2;
-      const c = Math.cos(a);
-      const sn = Math.sin(a);
-      const pt = (px, py) => [x + px * c - py * sn, y + px * sn + py * c];
-      ctx.moveTo(...pt(-b, -b + arm));
-      ctx.lineTo(...pt(-b, -b));
-      ctx.lineTo(...pt(-b + arm, -b));
-    }
-    glowStroke(rgb, ringA, 4, 18);
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    ctx.lineWidth = 7;
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 4;
+    ctx.stroke();
     if (posOk) {
       hudShadow();
       ctx.font = font(hudPx(16), 'bold');
       ctx.textAlign = 'center';
-      ctx.fillStyle = `rgb(${rgb})`;
+      ctx.fillStyle = color;
       ctx.fillText(inside ? 'IN WINDOW' : `Tilt ${tilt}° – straighten up`, x, y + r * 1.4 + hudPx(16) + 8);
     }
     ctx.restore();
@@ -1956,7 +1886,7 @@ class Game {
         lines[1][0] = hint;
         if (touch) {
           // Arrow around the stick: from where the nose points to straight up.
-          this.renderFlipArrow(joystickCenter.x, joystickCenter.y, stickDrawRadius(this) + 14, alpha);
+          this.renderFlipArrow(joystickCenter.x, joystickCenter.y, stickDrawRadius() + 14, alpha);
         } else {
           // Arrow around the ship; keep the alert pill clear of it.
           const cx = this.ship.x + this.Camera.x;
@@ -1980,7 +1910,7 @@ class Game {
     // First-run tutorial
     this.renderTutorial();
     // Render the joystick
-    renderJoystick(this, this.engineFiring && !!this.objective.controlShip);
+    renderJoystick(this);
     this.renderJoystickHint();
     // Crash flash (screen-space, on top)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);

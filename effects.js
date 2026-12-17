@@ -7,11 +7,11 @@
 const PI_ON_180 = Math.PI / 180;
 const GRAVITY = 700;
 const CAPS = {
-  smoke: 70, glow: 70, debris: 30, ring: 4, dust: 40,
+  smoke: 30, glow: 70, debris: 30, ring: 4, dust: 40,
 };
 // Smoke and dust stop growing at this radius (CSS px): a hovering landing
 // keeps every puff on screen, and huge soft sprites are what cost frames.
-export const SMOKE_R_MAX = 100;
+export const SMOKE_R_MAX = 60;
 
 // --- pre-rendered soft sprites (radial gradients are slow to build per frame)
 const sprites = {};
@@ -439,9 +439,9 @@ export function drawExhaust(ctx, cam, ship, throttle, air, now, kind = 'full', g
   const atm = smooth(0.05, 0.6, air); // body/haze weight; vacuum glow gets the rest
   const vac = 1 - atm;
   const bright = 0.55 + 0.45 * throttle;
-  // subtle flicker: two slow sines plus a little noise
-  const flick = 1 + 0.045 * Math.sin(now * 0.041) * Math.sin(now * 0.027 + 1) + 0.03 * (Math.random() - 0.5);
-  const wob = 1 + 0.035 * Math.sin(now * 0.033 + 2) + 0.02 * (Math.random() - 0.5);
+  // steady flame (no flicker or wobble): fewer moving parts on screen
+  const flick = 1;
+  const wob = 1;
   const L = len * flick;
   // Where the plume would reach the pad: clip it there and deflect a short
   // way sideways (the steam does the rest, see launchfx.js).
@@ -468,12 +468,6 @@ export function drawExhaust(ctx, cam, ship, throttle, air, now, kind = 'full', g
     ctx.drawImage(PLUME.body(), x0, -bw / 2, L, bw);
   }
   ctx.globalCompositeOperation = 'lighter';
-  // a light additive pass of the body: glows on dark sky, subtle on bright
-  {
-    const bw = width * 0.8 * wob;
-    ctx.globalAlpha = (0.18 + 0.3 * (1 - air)) * bright * atm;
-    ctx.drawImage(PLUME.body(), x0, -bw / 2, L * 0.85, bw);
-  }
   if (vac > 0.01) {
     const vw = width * wob;
     ctx.globalAlpha = vac * bright * 0.75;
@@ -619,12 +613,10 @@ export function sunAlpha(shipY) {
   return t * t * (3 - 2 * t); // smoothstep
 }
 
-// --- Sun: a small, gently shaded disc with a soft bloom and a faint warm
-// tint in the surrounding sky. Three cached radial sprites, stretched with
+// --- Sun: a small, gently shaded disc with a soft bloom. Two cached radial
+// sprites, stretched with
 // drawImage each frame (no per-frame gradients, no shadowBlur).
 const SUN_STOPS = {
-  // wide, very faint warm wash over the sky around the sun
-  sunSky: [[0, 'rgba(255,238,205,0.34)'], [0.3, 'rgba(255,230,195,0.14)'], [0.65, 'rgba(255,225,190,0.04)'], [1, 'rgba(255,220,185,0)']],
   // additive bloom: bright close in, falling off quickly
   sunBloom: [[0, 'rgba(255,252,236,0.95)'], [0.1, 'rgba(255,246,218,0.6)'], [0.25, 'rgba(255,234,190,0.2)'], [0.55, 'rgba(255,225,175,0.05)'], [1, 'rgba(255,220,170,0)']],
   // the disc: warm white core, pale yellow toward a soft (not hard) edge
@@ -653,10 +645,8 @@ export function renderSun(ctx, W, H, shipY) {
   } = sunLayout(W, H, shipY);
   if (fade <= 0) return;
   ctx.save();
-  // sky tint (normal blending so it stays subtle on the blue)
-  const ts = Math.max(W, H) * 0.9;
-  ctx.globalAlpha = (0.55 + 0.45 * air) * fade;
-  ctx.drawImage(sunSprite('sunSky'), x - ts / 2, y - ts / 2, ts, ts);
+  // (No full-screen warm sky tint any more: it blended almost two screens of
+  // pixels every frame for a barely visible wash, and cost the landing.)
   // bloom (additive); a touch bigger in thick air
   ctx.globalCompositeOperation = 'lighter';
   const bs = r * (8 + 3 * air);
