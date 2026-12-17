@@ -605,7 +605,6 @@ class Game {
     // coastal vegetation on the ground strip (behind the pad, tower and ship)
     this.plants = new Plants({
       dpr: () => dpr,
-      gust: () => this.padBillow,
       keepOut: () => ({ x: joystickCenter.x, y: joystickCenter.y, r: joystickRadius * 1.3 + 8 }),
     });
     this.scene.add(this.plants);

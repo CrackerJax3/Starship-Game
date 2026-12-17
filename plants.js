@@ -2,7 +2,8 @@
 // agave, sea oats and tall grass, low scrub. Flat-vector sprites in the
 // ground's palette, drawn procedurally ONCE per (variant, depth layer, dpr) to
 // an offscreen canvas; each frame is then one setTransform + drawImage per
-// visible plant. Sway is a cheap horizontal shear anchored at the plant's base.
+// visible plant. The plants stand still (no sway or blast bending): moving
+// scenery cost frame time on phones during the low-altitude landing.
 //
 // Three depth layers: far (small, hazy, slower parallax), mid (on the
 // horizon), near (bigger, darker, faster). Plants keep clear of the tower,
@@ -230,11 +231,6 @@ export function keepOutMask(plants, viewW, viewH, zone) {
     return Math.hypot(nx - zone.x, ny - zone.y) < zone.r;
   });
 }
-
-// Sway (shear per px of height): gentle for palms and shrubs, more for grass.
-export const SWAY = {
-  palm: 0.022, yucca: 0.012, oats: 0.07, scrub: 0.008,
-};
 
 // --- sprite art --------------------------------------------------------------
 const C = {
@@ -593,15 +589,14 @@ function buildSprite(type, variant, layer, dpr) {
 }
 
 export class Plants {
-  // dpr(): current device pixel ratio; gust(): 0..1 plume blast on the pad;
-  // keepOut(): the on-screen stick circle {x, y, r} in CSS px, or null.
+  // dpr(): current device pixel ratio; keepOut(): the on-screen stick
+  // circle {x, y, r} in CSS px, or null.
   constructor({
-    dpr = () => 1, gust = () => 0, keepOut = () => null, seed = PLANT_SEED,
+    dpr = () => 1, keepOut = () => null, seed = PLANT_SEED,
   } = {}) {
     this.plants = placePlants(seed);
     this.topY = plantsTopY(this.plants);
     this.dpr = dpr;
-    this.gust = gust;
     this.keepOut = keepOut;
     this.hidden = [];
     this.hiddenKey = '';
@@ -627,19 +622,15 @@ export class Plants {
     return this.cache;
   }
 
-  drawPlant(ctx, p, cache, Camera, W, H, d, t, gust) {
+  // Plants are static: no sway, no bending in the plume's blast. Each one is
+  // a plain translate + drawImage, snapped to whole device pixels so WebKit
+  // can copy the sprite without resampling a sheared image every frame.
+  drawPlant(ctx, p, cache, Camera, W, H, d) {
     const s = cache[`${p.type}${p.variant}_${p.layer}`];
     const sx = plantScreenX(p, Camera.x, W);
     const sy = Camera.y + p.y;
     if (sx + s.dw / 2 < 0 || sx - s.dw / 2 > W || sy < 0 || sy - s.dh > H) return;
-    let k = SWAY[p.type] * (Math.sin(t * p.speed * 1.6 + p.phase) + 0.35 * Math.sin(t * p.speed * 3.7 + p.phase * 2));
-    if (gust > 0 && Math.abs(p.x) < 900) {
-      // the plume's blast bends everything near the pad away from it
-      const fall = 1 - Math.abs(p.x) / 900;
-      k += Math.sign(p.x) * gust * fall * (SWAY[p.type] * 2.5) * (0.8 + 0.2 * Math.sin(t * 11 + p.phase));
-    }
-    // horizontal shear anchored at the base = sway; negative x scale = mirrored
-    ctx.setTransform(p.flip ? -d : d, 0, -k * d, d, sx * d, sy * d);
+    ctx.setTransform(p.flip ? -d : d, 0, 0, d, Math.round(sx * d), Math.round(sy * d));
     ctx.drawImage(s.canvas, -s.ax, -s.ay, s.dw, s.dh);
     this.drawn += 1;
   }
@@ -657,10 +648,8 @@ export class Plants {
       this.hiddenKey = key;
       this.hidden = keepOutMask(this.plants, W, H, zone);
     }
-    const t = performance.now() / 1000;
-    const gust = Math.max(0, Math.min(1, this.gust() || 0));
     for (let i = 0; i < this.plants.length; i += 1) {
-      if (!this.hidden[i]) this.drawPlant(ctx, this.plants[i], cache, Camera, W, H, d, t, gust);
+      if (!this.hidden[i]) this.drawPlant(ctx, this.plants[i], cache, Camera, W, H, d);
     }
     ctx.setTransform(d, 0, 0, d, 0, 0);
   }
