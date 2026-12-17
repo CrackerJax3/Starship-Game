@@ -89,6 +89,16 @@ def review_iaps(app):
 def resubmit(app, want):
     """Take the version out of review, then submit it again with the in-app purchases in the same
     submission (Apple needs the first non-consumable to go in with an app version)."""
+    # Check the new build is ready before pulling anything out of review.
+    pre = get(f"/builds?filter[app]={app}&filter[version]={want}&fields[builds]=version,processingState,usesNonExemptEncryption").get("data", [])
+    if not pre:
+        print(f"STOP: build {want} not found in App Store Connect yet; nothing was changed")
+        sys.exit(1)
+    pa = pre[0]["attributes"]
+    print(f"build {want}: processing={pa['processingState']} usesNonExemptEncryption={pa.get('usesNonExemptEncryption')}")
+    if pa["processingState"] != "VALID" or pa.get("usesNonExemptEncryption") is None:
+        print(f"STOP: build {want} is not ready to submit; nothing was changed")
+        sys.exit(1)
     subs = get(f"/reviewSubmissions?filter[app]={app}&filter[platform]=IOS&fields[reviewSubmissions]=state").get("data", [])
     for s in subs:
         print(f"reviewSubmission {s['id']}: state={s['attributes']['state']}")
