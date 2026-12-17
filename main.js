@@ -2036,14 +2036,19 @@ function openReportEmail(name) {
 // Build a leaderboard row with textContent so player names can never inject HTML.
 // Names go through moderation; tapping someone else's name offers to hide it
 // on this device (shows as their "Pilot ####" alias from then on).
+// A small flag icon (inline SVG, so it looks the same on every device).
+const FLAG_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 1.5v13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M3.8 2.2h8.7l-2.2 3.3 2.2 3.3H3.8z" fill="currentColor"/></svg>';
+
 function fillScoreRow(tr, rank, entry, playerName = '') {
   const shown = displayCallsign(entry.name);
+  const isMe = entry.name.toLowerCase() === String(playerName).toLowerCase();
+  let nameCell = null;
   [rank, shown, formatTime(entry.time), entry.flights ?? 1].forEach((value, col) => {
     const td = document.createElement('td');
     td.textContent = String(value);
-    const isMe = entry.name.toLowerCase() === String(playerName).toLowerCase();
+    if (col === 1) nameCell = td;
     if (col === 1 && !isMe && shown !== aliasFor(entry.name)) {
-      td.title = 'Tap to hide or report this name';
+      td.title = 'Tap to hide this name';
       td.style.cursor = 'pointer';
       td.addEventListener('click', () => {
         // eslint-disable-next-line no-alert
@@ -2053,15 +2058,38 @@ function fillScoreRow(tr, rank, entry, playerName = '') {
         td.textContent = aliasFor(entry.name);
         td.title = '';
         td.style.cursor = '';
-        // eslint-disable-next-line no-alert
-        if (window.confirm(`Also report "${shown}" as offensive? This opens an email to ${REPORT_EMAIL}.`)) {
-          track('callsign_reported');
-          openReportEmail(shown);
-        }
       }, { once: true });
     }
     tr.appendChild(td);
   });
+  // Report flag at the end of every other player's row (App Store guideline 1.2).
+  const flagCell = document.createElement('td');
+  flagCell.className = 'report-cell';
+  if (!isMe) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'report-flag';
+    btn.title = 'Report this name';
+    btn.setAttribute('aria-label', `Report ${shown}`);
+    btn.innerHTML = FLAG_SVG;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      // eslint-disable-next-line no-alert
+      if (!window.confirm(`Report "${shown}" as offensive? It will be hidden on this device, and an email to ${REPORT_EMAIL} opens so you can send the report.`)) return;
+      hideCallsign(entry.name);
+      if (nameCell) {
+        nameCell.textContent = aliasFor(entry.name);
+        nameCell.title = '';
+        nameCell.style.cursor = '';
+      }
+      btn.classList.add('reported');
+      btn.disabled = true;
+      track('callsign_reported');
+      openReportEmail(entry.name);
+    });
+    flagCell.appendChild(btn);
+  }
+  tr.appendChild(flagCell);
 }
 
 let activeGame = null; // the Game, once created (menus are wired before it exists)
@@ -2126,7 +2154,7 @@ async function renderBoard(bodyId, statusId, top) {
     const tr = document.createElement('tr');
     if (r.gap) {
       const td = document.createElement('td');
-      td.colSpan = 4;
+      td.colSpan = 5;
       td.className = 'board-gap';
       td.textContent = '···';
       tr.appendChild(td);

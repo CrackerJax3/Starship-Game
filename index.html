@@ -520,6 +520,16 @@
 		}
 		.board-tab.active { background: rgba(29, 115, 255, 0.45); border-color: rgba(29, 115, 255, 0.8); color: #fff; }
 		td.board-gap { text-align: center; color: rgba(255, 255, 255, 0.35); padding: 0 !important; line-height: 1; }
+		.report-cell { width: 34px; padding: 0 !important; text-align: center; }
+		.report-flag {
+			display: inline-flex; align-items: center; justify-content: center;
+			width: 32px; height: 28px; padding: 0; margin: 0;
+			background: none; border: none; border-radius: 6px;
+			color: rgba(255, 120, 120, 0.75); cursor: pointer;
+			touch-action: manipulation;
+		}
+		.report-flag:active { background: rgba(255, 120, 120, 0.15); }
+		.report-flag.reported { color: rgba(255, 255, 255, 0.25); cursor: default; }
 		.btn-daily { border-color: rgba(127, 227, 255, 0.55); color: #bff1ff; }
 
 		/* Win screen: everything above the fold on a 360x800 phone */
@@ -737,11 +747,12 @@
 						<th>Name</th>
 						<th>Time</th>
 						<th>Flights</th>
+						<th class="report-cell" aria-label="Report"></th>
 					</tr>
 				</thead>
 				<tbody id="pause-scoreboard-body"></tbody>
 			</table>
-			<p class="lb-hint">Tap a name to hide or report it. Contact: <a href="mailto:subotix.llc@gmail.com">subotix.llc@gmail.com</a></p>
+			<p class="lb-hint">Tap a name to hide it, or the flag to report it. Contact: <a href="mailto:subotix.llc@gmail.com">subotix.llc@gmail.com</a></p>
 			</div>
 			<div class="pause-menu-buttons">
 				<button class="btn" id="pause-restart-btn">Restart</button>
@@ -838,6 +849,7 @@
 							<th>Name</th>
 							<th>Time</th>
 							<th>Flights</th>
+							<th class="report-cell" aria-label="Report"></th>
 						</tr>
 					</thead>
 					<tbody id="scoreboard-body"></tbody>
