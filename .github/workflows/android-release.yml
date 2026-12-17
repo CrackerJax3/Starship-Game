@@ -87,6 +87,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: starship-android-${{ github.run_number }}${{ env.SIGNED == '1' && '' || '-UNSIGNED' }}
+          name: starship-android-${{ github.run_number }}-v2.1.0-${{ env.SIGNED == '1' && 'signed' || 'UNSIGNED' }}
           path: android/app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
