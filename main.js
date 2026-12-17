@@ -2021,6 +2021,18 @@ function formatTime(ms) {
   return `${m}:${s}`;
 }
 
+// Players report offensive leaderboard names by email (App Store guideline 1.2).
+const REPORT_EMAIL = 'subotix.llc@gmail.com';
+function openReportEmail(name) {
+  const subject = encodeURIComponent('Report a leaderboard name');
+  const body = encodeURIComponent(`Callsign: ${name}\nReason: `);
+  const a = document.createElement('a');
+  a.href = `mailto:${REPORT_EMAIL}?subject=${subject}&body=${body}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 // Build a leaderboard row with textContent so player names can never inject HTML.
 // Names go through moderation; tapping someone else's name offers to hide it
 // on this device (shows as their "Pilot ####" alias from then on).
@@ -2031,7 +2043,7 @@ function fillScoreRow(tr, rank, entry, playerName = '') {
     td.textContent = String(value);
     const isMe = entry.name.toLowerCase() === String(playerName).toLowerCase();
     if (col === 1 && !isMe && shown !== aliasFor(entry.name)) {
-      td.title = 'Tap to hide this name';
+      td.title = 'Tap to hide or report this name';
       td.style.cursor = 'pointer';
       td.addEventListener('click', () => {
         // eslint-disable-next-line no-alert
@@ -2041,6 +2053,11 @@ function fillScoreRow(tr, rank, entry, playerName = '') {
         td.textContent = aliasFor(entry.name);
         td.title = '';
         td.style.cursor = '';
+        // eslint-disable-next-line no-alert
+        if (window.confirm(`Also report "${shown}" as offensive? This opens an email to ${REPORT_EMAIL}.`)) {
+          track('callsign_reported');
+          openReportEmail(shown);
+        }
       }, { once: true });
     }
     tr.appendChild(td);
