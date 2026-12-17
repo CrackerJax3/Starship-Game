@@ -7,8 +7,8 @@ android {
         applicationId "com.crackerjax3.starshiplander"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 19
-        versionName "2.0.1"
+        versionCode((System.getenv("VERSION_CODE") ?: "20").toInteger())
+        versionName "2.1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -23,7 +23,7 @@ android {
         release {
             storeFile file('starship-release.jks')
             storePassword System.getenv('KEYSTORE_PASSWORD') ?: ''
-            keyAlias 'key0'
+            keyAlias System.getenv('KEY_ALIAS') ?: 'key0'
             keyPassword System.getenv('KEY_PASSWORD') ?: ''
         }
     }
@@ -32,8 +32,10 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            // Uncomment once your keystore file is in place:
-            // signingConfig signingConfigs.release
+            // Signed only when the upload keystore is present (CI writes it from a secret).
+            if (file('starship-release.jks').exists()) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 }

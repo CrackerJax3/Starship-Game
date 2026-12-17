@@ -1,0 +1,84 @@
+name: Android release bundle
+
+# Builds the Google Play app bundle (.aab) from the same game code as iOS.
+# Runs on a push to an android/** branch, or by hand once this file is on
+# the default branch. Signs it when the ANDROID_KEYSTORE_BASE64,
+# KEYSTORE_PASSWORD and KEY_PASSWORD repository secrets are set; otherwise
+# it builds an unsigned bundle as a check only (Play will not take it).
+
+on:
+  push:
+    branches:
+      - 'android/**'
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: Play version code (leave empty for the one in build.gradle)
+        required: false
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Build web game
+        run: npm run build
+
+      - name: Copy game into the Android project
+        run: npx cap sync android
+
+      - name: Write upload keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/starship-release.jks
+            echo "SIGNED=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set: building an UNSIGNED bundle (check only)."
+            echo "SIGNED=0" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build app bundle
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          chmod +x gradlew
+          ./gradlew bundleRelease --no-daemon
+
+      - name: Check signature
+        run: |
+          AAB=android/app/build/outputs/bundle/release/app-release.aab
+          ls -l "$AAB"
+          if [ "$SIGNED" = 1 ]; then
+            jarsigner -verify -certs "$AAB" | tail -3
+            keytool -printcert -jarfile "$AAB" | grep -E "Owner|SHA1|SHA256" | head -4
+          fi
+          rm -f android/app/starship-release.jks
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: starship-android-${{ github.run_number }}${{ env.SIGNED == '1' && '' || '-UNSIGNED' }}
+          path: android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
