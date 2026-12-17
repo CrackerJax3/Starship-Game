@@ -51,7 +51,7 @@ test('the first tap plays no effect out loud', async () => {
   assert.ok(elements.every((a) => a.paused && !a.muted));
 });
 
-test('thrust plays while held, once, and stops when released', async () => {
+test('thrust plays while held, once, and goes silent when released', async () => {
   const t = el('thrust-loop.wav');
   sounds.setThrust(true);
   sounds.setThrust(true); // called every frame
@@ -62,7 +62,13 @@ test('thrust plays while held, once, and stops when released', async () => {
   sounds.setThrust(false, 1000);
   assert.ok(t.audible, 'a release shorter than THRUST_RELEASE_MS keeps it sounding');
   sounds.setThrust(false, 1000 + sounds.THRUST_RELEASE_MS);
-  assert.ok(t.paused);
+  assert.ok(!t.audible);
+  assert.ok(!t.paused, 'a cut only mutes the loop (play/pause stalls a frame on iPhone)');
+  sounds.setThrust(true, 2000);
+  assert.ok(t.audible, 'relighting unmutes it at once');
+  assert.equal(t.audibleStarts, 1, 'relighting does not call play() again');
+  sounds.stopThrust();
+  assert.ok(t.paused, 'stopThrust really pauses it');
 });
 
 test('a flickering joystick burn does not restart the engine sound', async () => {

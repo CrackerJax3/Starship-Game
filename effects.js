@@ -402,6 +402,14 @@ const PLUME = {
   }),
 };
 
+// Build every flame sprite up front (a few ms of per-pixel work each), so the
+// first ignition and the first burn in vacuum don't stall a frame making them.
+export function warmExhaust() {
+  if (typeof document === 'undefined') return;
+  Object.values(PLUME).forEach((make) => make());
+  sprite('raptorGlow');
+}
+
 // Per-vehicle plume size: engine-cluster width as a fraction of the sprite
 // height and length in cluster widths. The booster (33 engines) is biggest,
 // the ship's plume shorter.

@@ -108,21 +108,32 @@ export function playSound(key) {
 }
 
 // ─── Thrust loop ──────────────────────────────────────────────────────────────
-// setThrust is called every frame with the wanted state; it only touches the
-// element when that state changes, or when iOS paused the loop behind the
-// game's back (an ad or the purchase sheet).
+// setThrust is called every frame with the wanted state.
+//
+// On iPhone, play() and pause() on a media element are slow: each one starts
+// or stops the app's audio session and goes through WebKit's media process,
+// and that stalled a frame every time the player cut the engine or lit it
+// again (the glitch in build 27). So once a flight's engine sound has started,
+// the loop keeps running and a cut only mutes it; relighting unmutes it. Only
+// stopThrust (crash, pause menu, ad, menu, app in background) really pauses it.
 //
 // With the joystick the engine fires only while the ship points within 20° of
-// the stick, so the wanted state can flicker on and off from frame to frame.
-// Restarting the sound on every flicker is what made it choppy. So the engine
-// keeps sounding for THRUST_RELEASE_MS after it was last wanted, and a stop
-// only pauses it: the next burn carries on from where the loop was.
+// the stick, so the wanted state can flicker on and off from frame to frame;
+// the engine keeps sounding for THRUST_RELEASE_MS after it was last wanted.
 export const THRUST_RELEASE_MS = 180;
 const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 let _thrustPending = false;
 let _thrustOffSince = null;
 
-// End the engine sound at once (crash, pause menu, ad, app in background).
+// Engine off, loop still running silently: relighting is just an unmute.
+function idleThrust() {
+  const a = _el.thrust;
+  _wanted.delete('thrust');
+  _thrustOffSince = null;
+  if (a && !a.paused) a.muted = true;
+}
+
+// End the engine sound for real (crash, pause menu, ad, app in background).
 export function stopThrust() { stopThrustNow(); }
 
 function stopThrustNow() {
@@ -138,17 +149,17 @@ export function setThrust(active, now = nowMs()) {
   if (active) {
     _thrustOffSince = null;
     _wanted.add('thrust');
-    if ((a.paused || a.muted) && !_thrustPending) {
+    if (a.muted) a.muted = false;
+    if (a.paused && !_thrustPending) {
       _thrustPending = true;
-      a.muted = false;
       const p = a.play();
-      const settle = () => { _thrustPending = false; if (!_wanted.has('thrust')) stopThrustNow(); };
+      const settle = () => { _thrustPending = false; if (!_wanted.has('thrust')) idleThrust(); };
       if (p && typeof p.then === 'function') p.then(settle, settle);
       else settle();
     }
-  } else if (_wanted.has('thrust') || !a.paused) {
+  } else if (_wanted.has('thrust')) {
     if (_thrustOffSince === null) _thrustOffSince = now;
-    if (now - _thrustOffSince >= THRUST_RELEASE_MS) stopThrustNow();
+    if (now - _thrustOffSince >= THRUST_RELEASE_MS) idleThrust();
   }
 }
 

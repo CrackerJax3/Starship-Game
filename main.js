@@ -29,7 +29,7 @@ import { playSound, setThrust, stopThrust, stopAllSounds, stopAllExcept } from '
 import { font, loadFonts } from './fonts.js';
 import { rankTarget, rankLine } from './rank.js';
 import {
-  Fx, StarField, Clouds, drawExhaust, plumeSize, airDensity, renderSun, renderSky,
+  Fx, StarField, Clouds, drawExhaust, warmExhaust, plumeSize, airDensity, renderSun, renderSky,
 } from './effects.js';
 import { crashReason, tiltOff, CAPTURE_HALF_PX } from './crash.js';
 import { PadFx } from './launchfx.js';
@@ -559,6 +559,7 @@ class Game {
     this.splitText = ''; // "-1.20s vs NAME" shown under checkpoint text
     this.particles = []; // legacy particle list (no longer filled)
     this.fx = new Fx(); // exhaust smoke, explosions, dust (see effects.js)
+    warmExhaust(); // flame sprites built now, not mid-flight
     // water deluge in the countdown, steam at ignition (see launchfx.js)
     this.padFx = new PadFx({
       padX: 0, deckY: PAD_DECK_Y, floorY: PAD_FLOOR_Y, legX: PAD_LEG_X,
