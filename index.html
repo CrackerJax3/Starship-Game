@@ -39,6 +39,7 @@
 	<!-- In the Capacitor app: tag <html> so web-only links (Play store) are hidden
 	     before first paint. main.js sets the same class as a fallback. -->
 	<script>try { if (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) document.documentElement.classList.add('native'); } catch (e) { /* web */ }</script>
+	<script>try { if (localStorage.getItem('starshipPlayerName')) document.documentElement.classList.add('has-callsign'); } catch (e) { /* no storage */ }</script>
 	<script type="application/ld+json">
 	{
 		"@context": "https://schema.org",
@@ -445,6 +446,8 @@
 		#overlay-pause .disclaimer { flex: 0 0 auto; font-size: 0.7em; }
 		/* Start screen: one-line intro + small links row. The box may scroll on
 		   short screens (soft keyboard open) so Play is never cut off. */
+		/* A returning player skips the callsign screen; hidden before first paint so it doesn't flash. */
+		html.has-callsign #overlay-name { display: none; }
 		#overlay-name .overlay-box {
 			max-height: 96vh;
 			max-height: 96dvh;

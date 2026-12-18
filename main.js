@@ -2470,6 +2470,7 @@ window.addEventListener('load', () => {
   } else {
     // First visit, or a callsign saved before moderation that is no longer allowed.
     if (saved) showNameError('Your callsign isn\'t allowed any more. Please pick a new one.');
+    nameOverlay.style.display = 'flex';
     nameInput.focus();
   }
 });
