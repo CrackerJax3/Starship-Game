@@ -36,6 +36,9 @@ let lastFullScreenAt = 0; // timestamp of the last ad that closed
 let sessionWins = 0; // wins since the app started
 let sessionInterstitials = 0; // interstitials shown since the app started
 let lastWinAdAt = 0; // when the last win ad closed
+let lastForcedAdAt = 0; // when the last forced ad (win or crash) closed
+let crashAdBaseline = 0; // session crash count at the last crash ad
+const sinceForced = () => (lastForcedAdAt ? Date.now() - lastForcedAdAt : Infinity);
 
 // ─── Preload state ───────────────────────────────────────────────────────────
 let initialised = false;
@@ -246,12 +249,15 @@ export function shouldShowInterstitial() {
     && interstitialAllowed({
       sessionWins,
       msSinceLastWinAd: lastWinAdAt ? Date.now() - lastWinAdAt : Infinity,
+      msSinceLastForcedAd: sinceForced(),
     });
 }
 
-// Call when a win ad has closed, so the 3 minute gap starts.
+// Call when a win ad has closed, so the 3 minute win gap and the 2 minute
+// forced-ad gap start.
 export function recordWinAd() {
   lastWinAdAt = Date.now();
+  lastForcedAdAt = lastWinAdAt;
 }
 
 // After a win with no forced ad coming, offer an optional rewarded video
@@ -262,6 +268,7 @@ export function shouldOfferWinReward() {
   const forcedAdNext = interReady && interstitialAllowed({
     sessionWins: sessionWins + 1,
     msSinceLastWinAd: lastWinAdAt ? Date.now() - lastWinAdAt : Infinity,
+    msSinceLastForcedAd: sinceForced(),
   });
   return !forcedAdNext;
 }
@@ -269,7 +276,14 @@ export function shouldOfferWinReward() {
 // True when this crash (crashCount this session) should get an interstitial
 // and one is loaded.
 export function shouldShowCrashAd(crashCount) {
-  return adsAllowed() && interReady && crashAdDue(crashCount);
+  return adsAllowed() && interReady && crashAdDue(crashCount - crashAdBaseline, sinceForced());
+}
+
+// Call when a crash ad has closed: the crash count starts over and the
+// 2 minute forced-ad gap starts.
+export function recordCrashAd(crashCount) {
+  crashAdBaseline = crashCount;
+  lastForcedAdAt = Date.now();
 }
 
 // Ads can run in this app session at all (native, initialised, not ad-free).

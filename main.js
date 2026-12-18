@@ -17,7 +17,7 @@ import {
 } from './ghost.js';
 import {
   initAdMob, showInterstitialAd, showRewardedAd, recordWin, shouldShowInterstitial, shouldOfferRewarded,
-  shouldShowCrashAd, recordWinAd, shouldOfferWinReward,
+  shouldShowCrashAd, recordCrashAd, recordWinAd, shouldOfferWinReward,
 } from './admob.js';
 import { removeAdsLabel } from './adpolicy.js';
 import { safeArea } from './safearea.js';
@@ -834,6 +834,7 @@ class Game {
       adPlaying = true;
       played = (await showInterstitialAd().catch(() => false)) === true;
       adPlaying = false;
+      if (played) recordCrashAd(deathCount);
     }
     previousFrame = 0;
     if (this.crashHold) {

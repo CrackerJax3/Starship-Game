@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   interstitialAllowed, crashAdDue, rewardedGapOk, removeAdsLabel,
-  INTERSTITIAL_MIN_GAP_MS, REWARDED_MIN_GAP_MS,
+  INTERSTITIAL_MIN_GAP_MS, REWARDED_MIN_GAP_MS, FORCED_AD_MIN_GAP_MS,
 } from '../adpolicy.js';
 
 const LONG = INTERSTITIAL_MIN_GAP_MS + 1;
@@ -32,10 +32,23 @@ test('win ad: bad input never allows an ad', () => {
   assert.equal(ok({ sessionWins: 3, msSinceLastWinAd: NaN }), false);
 });
 
-test('crash ad: every 3rd crash', () => {
-  assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 9].map(crashAdDue), [false, false, false, true, false, false, true, true]);
+test('crash ad: on the 3rd crash since the last crash ad', () => {
+  assert.deepEqual([0, 1, 2, 3, 4].map((n) => crashAdDue(n)), [false, false, false, true, true]);
   assert.equal(crashAdDue(undefined), false);
   assert.equal(crashAdDue(NaN), false);
+});
+
+test('crash ad: never within 2 minutes of a forced ad', () => {
+  assert.equal(crashAdDue(3, FORCED_AD_MIN_GAP_MS - 1), false);
+  assert.equal(crashAdDue(5, FORCED_AD_MIN_GAP_MS - 1), false);
+  assert.equal(crashAdDue(3, FORCED_AD_MIN_GAP_MS), true);
+  assert.equal(crashAdDue(3, NaN), false);
+});
+
+test('win ad: never within 2 minutes of a crash ad, first win included', () => {
+  assert.equal(ok({ sessionWins: 1, msSinceLastForcedAd: FORCED_AD_MIN_GAP_MS - 1 }), false);
+  assert.equal(ok({ sessionWins: 1, msSinceLastForcedAd: FORCED_AD_MIN_GAP_MS }), true);
+  assert.equal(ok({ sessionWins: 3, msSinceLastWinAd: LONG, msSinceLastForcedAd: 0 }), false);
 });
 
 test('rewarded gap', () => {
