@@ -254,6 +254,18 @@ export function recordWinAd() {
   lastWinAdAt = Date.now();
 }
 
+// After a win with no forced ad coming, offer an optional rewarded video
+// that takes 1 second off that run (Jackson, Dec 17). Call before
+// recordWin(): it looks ahead at the win that is about to be recorded.
+export function shouldOfferWinReward() {
+  if (!adsAllowed() || !rewardReady || !rewardedGapOk(Date.now() - lastFullScreenAt)) return false;
+  const forcedAdNext = interReady && interstitialAllowed({
+    sessionWins: sessionWins + 1,
+    msSinceLastWinAd: lastWinAdAt ? Date.now() - lastWinAdAt : Infinity,
+  });
+  return !forcedAdNext;
+}
+
 // True when this crash (crashCount this session) should get an interstitial
 // and one is loaded.
 export function shouldShowCrashAd(crashCount) {

@@ -17,7 +17,7 @@ import {
 } from './ghost.js';
 import {
   initAdMob, showInterstitialAd, showRewardedAd, recordWin, shouldShowInterstitial, shouldOfferRewarded,
-  shouldShowCrashAd, recordWinAd,
+  shouldShowCrashAd, recordWinAd, shouldOfferWinReward,
 } from './admob.js';
 import { removeAdsLabel } from './adpolicy.js';
 import { safeArea } from './safearea.js';
@@ -1331,16 +1331,40 @@ class Game {
     vibrate([100, 50, 100, 50, 600]);
     stopAllSounds();
     playSound('victory');
-    const finalTime = this.missionTime + this.penaltyMs;
+    const baseTime = this.missionTime + this.penaltyMs;
     const racedGhost = this.ghost && ghostsEnabled() ? this.ghost : null;
     track('run_win', {
-      final_ms: Math.round(finalTime),
+      final_ms: Math.round(baseTime),
       penalty_ms: Math.round(this.penaltyMs),
       death_count: deathCount,
       ghost: racedGhost ? racedGhost.source : 'none',
-      ghost_beaten: racedGhost ? Number(finalTime < racedGhost.time) : 0,
+      ghost_beaten: racedGhost ? Number(baseTime < racedGhost.time) : 0,
       daily: this.daily ? this.daily.id : 'none',
     });
+    // Taken now, before anything else moves; only kept for a personal best.
+    const recording = this.daily ? null : this.recorder.finish(this);
+
+    // No forced ad after this win and a video is loaded: offer to take 1s off
+    // before the time is saved or sent to the leaderboard (scores can't be
+    // edited once sent).
+    if (!shouldOfferWinReward()) {
+      this.completeWin(baseTime, recording, WIN_SCREEN_DELAY_MS);
+      return;
+    }
+    setTimeout(async () => {
+      if (this.wonAt !== wonAt) return;
+      track('ad_win_reward_offered');
+      // eslint-disable-next-line no-use-before-define -- hoisted function, called long after load
+      const earned = await offerWinReward(baseTime);
+      if (this.wonAt !== wonAt) return;
+      this.completeWin(earned ? Math.max(0, baseTime - 1000) : baseTime, recording, 0);
+    }, WIN_SCREEN_DELAY_MS);
+  }
+
+  // Saves local bests and medal, submits normal runs to the global board
+  // (daily runs stay on this device) and shows the win screen after `delay`.
+  completeWin(finalTime, fullRecording, delay) {
+    const { wonAt } = this;
     const playerName = submittableName(localStorage.getItem('starshipPlayerName') || 'Anonymous');
     const medal = medalFor(finalTime);
     const result = {
@@ -1352,7 +1376,7 @@ class Game {
         if (this.wonAt !== wonAt) return;
         showWinScreen(result);
         resolve();
-      }, WIN_SCREEN_DELAY_MS);
+      }, delay);
     });
 
     if (this.daily) {
@@ -1364,7 +1388,7 @@ class Game {
 
     result.prevBest = this.bestTime;
     result.isBest = this.bestTime === null || finalTime < this.bestTime;
-    const recording = result.isBest ? this.recorder.finish(this) : null;
+    const recording = result.isBest ? fullRecording : null;
     if (result.isBest) {
       this.bestTime = finalTime;
       localStorage.setItem('bestTime', this.bestTime);
@@ -2272,6 +2296,49 @@ function waitForAdsRemoved(ms) {
       off();
       resolve(true);
     });
+  });
+}
+
+// Optional win reward: watch a rewarded video to take 1 second off this run.
+// Resolves true only if the video was watched to the end.
+function offerWinReward(baseTime) {
+  return new Promise((resolve) => {
+    const ov = $('overlay-winad');
+    const watch = $('winad-watch-btn');
+    const skip = $('winad-skip-btn');
+    $('winad-text').textContent = `Watch a short video and your time becomes ${formatTime(baseTime - 1000)} instead of ${formatTime(baseTime)}, on the leaderboard too.`;
+    touchMouseReleased();
+    stopThrust();
+    let done = false;
+    const armedAt = performance.now() + 500; // ignore taps carried over from flying
+    const finish = (earned) => {
+      if (done) return;
+      done = true;
+      watch.onclick = null;
+      skip.onclick = null;
+      ov.style.display = 'none';
+      resolve(earned);
+    };
+    skip.onclick = () => {
+      if (performance.now() < armedAt) return;
+      track('ad_win_reward_declined');
+      finish(false);
+    };
+    watch.onclick = async () => {
+      if (performance.now() < armedAt) return;
+      watch.onclick = null;
+      skip.onclick = null;
+      ov.style.display = 'none';
+      adPlaying = true;
+      let earned = false;
+      try { earned = (await showRewardedAd()) === true; } catch { earned = false; }
+      adPlaying = false;
+      previousFrame = 0;
+      track(earned ? 'ad_win_reward_earned' : 'ad_win_reward_missed');
+      if (earned) showToast('1 second taken off', 2500);
+      finish(earned);
+    };
+    ov.style.display = 'flex';
   });
 }
 

@@ -587,7 +587,7 @@
 		/* Pre-ad screen (before every interstitial). Policy notes: no close/X,
 		   no countdown, both choices large and clearly labelled, far apart, and
 		   placed away from where the previous screen's button was tapped. */
-		#overlay-preads { z-index: 30; background: rgba(0, 0, 0, 0.9); flex-direction: column; padding: 24px 0; }
+		#overlay-preads, #overlay-winad { z-index: 30; background: rgba(0, 0, 0, 0.9); flex-direction: column; padding: 24px 0; }
 		#overlay-preads.at-top { justify-content: flex-start; }
 		#overlay-preads.at-bottom { justify-content: flex-end; }
 		#overlay-preads .overlay-box { padding: 26px 22px; display: flex; flex-direction: column; }
@@ -595,10 +595,10 @@
 		.preads-text { margin-bottom: 18px !important; font-size: 1.05em !important; color: rgba(255, 255, 255, 0.8) !important; }
 		.preads-btn { width: 100%; margin: 0; min-height: 60px; font-size: 1.25em; font-weight: 700; white-space: normal; touch-action: manipulation; }
 		.preads-btn:disabled { opacity: 0.6; cursor: default; }
-		#preads-buy-btn { background: rgba(29, 115, 255, 0.8); border-color: #6aa5ff; }
+		#preads-buy-btn, #winad-watch-btn { background: rgba(29, 115, 255, 0.8); border-color: #6aa5ff; }
 		.preads-note { font-size: 0.9em !important; color: rgba(255, 255, 255, 0.6) !important; margin: 8px 0 0 !important; }
 		.preads-gap { height: 72px; flex: none; }
-		#preads-continue-btn { background: rgba(255, 255, 255, 0.1); }
+		#preads-continue-btn, #winad-skip-btn { background: rgba(255, 255, 255, 0.1); }
 		#preads-msg { min-height: 2.6em; margin: 12px 0 0 !important; font-size: 0.95em !important; color: #ffcf7a !important; }
 
 		/* Checkpoint resume toast */
@@ -799,6 +799,18 @@
 			<p id="preads-msg" aria-live="polite"></p>
 			<div class="preads-gap"></div>
 			<button class="btn preads-btn" id="preads-continue-btn">Continue to ads</button>
+		</div>
+	</div>
+
+	<!-- Optional win reward: shown after a win with no forced ad, only when a
+	     rewarded video is loaded. Watching takes 1 second off the run. -->
+	<div id="overlay-winad" class="overlay" style="display:none" role="dialog" aria-labelledby="winad-title">
+		<div class="overlay-box">
+			<div class="preads-title" id="winad-title">Take 1 second off?</div>
+			<p class="preads-text" id="winad-text"></p>
+			<button class="btn preads-btn" id="winad-watch-btn">Watch video · -1s</button>
+			<div class="preads-gap"></div>
+			<button class="btn preads-btn" id="winad-skip-btn">No thanks</button>
 		</div>
 	</div>
 
