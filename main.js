@@ -1874,6 +1874,12 @@ class Game {
     // They sit between the top HUD and the ship, which is at screen centre.
     this.hudBottom = hudBottom;
     let alertY = Math.max(H * 0.3, hudBottom + alertPx * 1.9);
+    // While the crash toast is up, move these alerts below it so the two
+    // don't overlap (the toast sits at a fixed spot near the top).
+    const toastEl = document.getElementById('crash-toast');
+    if (toastEl && toastEl.style.display !== 'none') {
+      alertY = Math.max(alertY, toastEl.getBoundingClientRect().bottom + alertPx * 1.6);
+    }
     if (this.crashHold) {
       // Freeze-frame reason, fading in after the flash.
       const a = Math.min(1, (now - this.crashHold.at - 120) / 200);
