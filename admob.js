@@ -15,7 +15,7 @@ import { adIdsFor } from './adids.js';
 const PLATFORM = Capacitor.getPlatform(); // 'android' | 'ios' | 'web'
 
 // Flip to true while developing so you never click your own live ads
-const USE_TEST_ADS = false;
+const USE_TEST_ADS = true; // TESTFLIGHT TEST BUILD ONLY: reverted in the next commit
 
 const AD_IDS = adIdsFor(PLATFORM, USE_TEST_ADS);
 const INTERSTITIAL_AD_ID = AD_IDS?.interstitial;
