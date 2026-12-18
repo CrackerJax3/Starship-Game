@@ -17,6 +17,7 @@ import {
 } from './ghost.js';
 import {
   initAdMob, showInterstitialAd, showRewardedAd, recordWin, shouldShowInterstitial, shouldOfferRewarded,
+  shouldShowCrashAd, recordWinAd,
 } from './admob.js';
 import { removeAdsLabel } from './adpolicy.js';
 import { safeArea } from './safearea.js';
@@ -824,8 +825,25 @@ class Game {
     };
   }
 
+  async playCrashAd() {
+    let played = false;
+    track('ad_crash_due', { death_count: deathCount });
+    // eslint-disable-next-line no-use-before-define -- hoisted function, called long after load
+    const choice = await showPreAdScreen(null);
+    if (choice === 'continue' && !isAdsRemoved()) {
+      adPlaying = true;
+      played = (await showInterstitialAd().catch(() => false)) === true;
+      adPlaying = false;
+    }
+    previousFrame = 0;
+    if (this.crashHold) {
+      this.crashHold.adPlayed = played || choice === 'purchased';
+      this.finishCrash();
+    }
+  }
+
   finishCrash() {
-    const { selfDestruct, inLanding } = this.crashHold;
+    const { selfDestruct, inLanding, adPlayed } = this.crashHold;
     this.crashHold = null;
     // Nothing held through the crash carries into the resumed/restarted run.
     clearHeldInput(this.input);
@@ -839,7 +857,7 @@ class Game {
     }
     // Optional: waive this crash's +1s by watching a rewarded video. Only when
     // a penalty was actually added and a video is already loaded (capped in admob.js).
-    const offerAd = penalty && !selfDestruct && shouldOfferRewarded(deathCount);
+    const offerAd = penalty && !selfDestruct && !adPlayed && shouldOfferRewarded(deathCount);
     this.adOffer = offerAd ? { at: performance.now() } : null;
     if (offerAd) track('ad_rewarded_offered', { death_count: deathCount });
     showCrashToast(
@@ -850,7 +868,7 @@ class Game {
         if (this.adOffer) track('ad_rewarded_declined');
         this.adOffer = null;
       },
-      deathCount > 0 && deathCount % CRASH_NOADS_EVERY_N === 0,
+      !adPlayed && deathCount > 0 && deathCount % CRASH_NOADS_EVERY_N === 0,
     );
   }
 
@@ -1067,7 +1085,21 @@ class Game {
     // Crash freeze-frame: the world holds still (clock included) while the
     // explosion plays, then the normal resume/restart flow runs.
     if (this.crashHold) {
-      if (performance.now() >= this.crashHold.until) this.finishCrash();
+      if (performance.now() >= this.crashHold.until && !this.crashHold.ad) {
+        // Every 3rd crash plays an ad (after the Ad break screen) before the
+        // resume or restart. The clock is reset by the resume, so ad time never counts.
+        if (!this.crashHold.adChecked) {
+          this.crashHold.adChecked = true;
+          if (!this.crashHold.selfDestruct && shouldShowCrashAd(deathCount) && !isAdsRemoved()) {
+            this.crashHold.ad = true;
+            this.playCrashAd();
+          } else {
+            this.finishCrash();
+          }
+        } else {
+          this.finishCrash();
+        }
+      }
       this.updateCamera(deltaTime);
       return;
     }
@@ -2670,8 +2702,9 @@ window.addEventListener('load', () => {
       const choice = await showPreAdScreen(fromRect);
       if (choice === 'continue' && !isAdsRemoved()) {
         adPlaying = true;
-        await showInterstitialAd().catch(() => {});
+        const shown = await showInterstitialAd().catch(() => false);
         adPlaying = false;
+        if (shown) recordWinAd();
       }
     }
     leaving = false;

@@ -7,7 +7,7 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { isAdsRemoved } from './inapppurchase.js';
 import { track, setAnalyticsEnabled } from './analytics.js';
-import { interstitialAllowed, rewardedGapOk } from './adpolicy.js';
+import { interstitialAllowed, rewardedGapOk, crashAdDue } from './adpolicy.js';
 import { adIdsFor } from './adids.js';
 
 // ─── AdMob IDs ────────────────────────────────────────────────────────────────
@@ -23,11 +23,10 @@ const REWARDED_AD_ID = AD_IDS?.rewarded;
 
 // ─── Ad frequency policy ─────────────────────────────────────────────────────
 // The caps themselves live in adpolicy.js (pure, unit tested):
-// interstitials never on a player's first win, then every 2nd win, never
-// within 3 minutes of another full-screen ad, and at most one per session
-// until the player has 3 wins in that session.
-// Rewarded "remove +1s" offer: every 3rd crash, only if a video is already
-// loaded, and not right after another ad.
+// win ads on the first win of each session, then every 2nd win, at least
+// 3 minutes apart; crash ads on every 3rd crash of the session.
+// Rewarded "remove +1s" offer: every 3rd crash when no crash ad could play,
+// only if a video is already loaded, and not right after another ad.
 const REWARDED_EVERY_N_DEATHS = 3;
 
 const WIN_COUNT_KEY = 'winCount';
@@ -36,6 +35,7 @@ try { winCount = parseInt(localStorage.getItem(WIN_COUNT_KEY), 10) || 0; } catch
 let lastFullScreenAt = 0; // timestamp of the last ad that closed
 let sessionWins = 0; // wins since the app started
 let sessionInterstitials = 0; // interstitials shown since the app started
+let lastWinAdAt = 0; // when the last win ad closed
 
 // ─── Preload state ───────────────────────────────────────────────────────────
 let initialised = false;
@@ -237,18 +237,27 @@ export function recordWin() {
   try { localStorage.setItem(WIN_COUNT_KEY, String(winCount)); } catch { /* ignore */ }
 }
 
-// True only when an interstitial would actually play right now: native app,
-// not ad-free, an ad preloaded, and every cap satisfied. The pre-ad screen
+// True only when a win ad would actually play right now: native app,
+// not ad-free, an ad preloaded, and the win rules met. The pre-ad screen
 // (main.js) is shown only when this is true.
 export function shouldShowInterstitial() {
   return adsAllowed()
     && interReady
     && interstitialAllowed({
-      winCount,
       sessionWins,
-      sessionInterstitials,
-      msSinceLastAd: Date.now() - lastFullScreenAt,
+      msSinceLastWinAd: lastWinAdAt ? Date.now() - lastWinAdAt : Infinity,
     });
+}
+
+// Call when a win ad has closed, so the 3 minute gap starts.
+export function recordWinAd() {
+  lastWinAdAt = Date.now();
+}
+
+// True when this crash (crashCount this session) should get an interstitial
+// and one is loaded.
+export function shouldShowCrashAd(crashCount) {
+  return adsAllowed() && interReady && crashAdDue(crashCount);
 }
 
 // Ads can run in this app session at all (native, initialised, not ad-free).

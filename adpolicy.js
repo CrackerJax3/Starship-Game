@@ -1,29 +1,31 @@
 // Pure ad / monetization rules (no DOM, no plugins) so they can be unit tested.
 // admob.js, cosmetics.js and main.js feed in the live state.
 
-// Interstitials (caps from the monetization branch): never on a player's first
-// win, then every 2nd win, never within 3 minutes of another full-screen ad.
+// Win ads (Jackson, Dec 17): the first win of every app session gets an
+// interstitial; after that every 2nd win (3rd, 5th, ...), never within 3
+// minutes of the last win ad.
 export const INTERSTITIAL_EVERY_N_WINS = 2;
 export const INTERSTITIAL_MIN_GAP_MS = 3 * 60 * 1000;
-// Bundle 6: until the player has 3 wins in this session, at most one
-// interstitial per session (a short session never sees two).
-export const SESSION_WINS_BEFORE_MORE = 3;
-export const SESSION_EARLY_MAX = 1;
+
+// Crash ads (Jackson, Dec 17): an interstitial on every 3rd crash of the
+// session, whether or not it added +1s, on the launch pad too.
+export const CRASH_AD_EVERY_N = 3;
 
 // Rewarded videos: never right after another full-screen ad.
 export const REWARDED_MIN_GAP_MS = 60 * 1000;
 
-// winCount: lifetime wins (this one included); sessionWins: wins this app
-// session (this one included); sessionInterstitials: interstitials already
-// shown this session; msSinceLastAd: time since the last full-screen ad closed.
-export function interstitialAllowed({
-  winCount, sessionWins, sessionInterstitials, msSinceLastAd,
-}) {
-  if (!(winCount >= INTERSTITIAL_EVERY_N_WINS)) return false;
-  if (winCount % INTERSTITIAL_EVERY_N_WINS !== 0) return false;
-  if (!(msSinceLastAd >= INTERSTITIAL_MIN_GAP_MS)) return false;
-  if (sessionWins < SESSION_WINS_BEFORE_MORE && sessionInterstitials >= SESSION_EARLY_MAX) return false;
-  return true;
+// sessionWins: wins this app session (this one included);
+// msSinceLastWinAd: time since the last win ad closed (Infinity if none).
+export function interstitialAllowed({ sessionWins, msSinceLastWinAd } = {}) {
+  if (!Number.isInteger(sessionWins) || sessionWins < 1) return false;
+  if (sessionWins === 1) return true;
+  if ((sessionWins - 1) % INTERSTITIAL_EVERY_N_WINS !== 0) return false;
+  return msSinceLastWinAd >= INTERSTITIAL_MIN_GAP_MS;
+}
+
+// crashCount: crashes this app session (this one included).
+export function crashAdDue(crashCount) {
+  return Number.isInteger(crashCount) && crashCount > 0 && crashCount % CRASH_AD_EVERY_N === 0;
 }
 
 export function rewardedGapOk(msSinceLastAd) {

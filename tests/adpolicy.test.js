@@ -1,45 +1,41 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  interstitialAllowed, rewardedGapOk, removeAdsLabel,
+  interstitialAllowed, crashAdDue, rewardedGapOk, removeAdsLabel,
   INTERSTITIAL_MIN_GAP_MS, REWARDED_MIN_GAP_MS,
 } from '../adpolicy.js';
 
 const LONG = INTERSTITIAL_MIN_GAP_MS + 1;
-const ok = (o) => interstitialAllowed({
-  winCount: 2,
-  sessionWins: 1,
-  sessionInterstitials: 0,
-  msSinceLastAd: LONG,
-  ...o,
+const ok = (o) => interstitialAllowed({ sessionWins: 1, msSinceLastWinAd: Infinity, ...o });
+
+test('win ad: always on the first win of a session', () => {
+  assert.equal(ok({ sessionWins: 1 }), true);
+  assert.equal(ok({ sessionWins: 1, msSinceLastWinAd: 0 }), true);
 });
 
-test('interstitial: never on the first win, then every 2nd win', () => {
-  assert.equal(ok({ winCount: 1 }), false);
-  assert.equal(ok({ winCount: 2 }), true);
-  assert.equal(ok({ winCount: 3 }), false);
-  assert.equal(ok({ winCount: 4 }), true);
-  assert.equal(ok({ winCount: 0 }), false);
+test('win ad: then every 2nd win (3rd, 5th, ...)', () => {
+  assert.equal(ok({ sessionWins: 2, msSinceLastWinAd: LONG }), false);
+  assert.equal(ok({ sessionWins: 3, msSinceLastWinAd: LONG }), true);
+  assert.equal(ok({ sessionWins: 4, msSinceLastWinAd: LONG }), false);
+  assert.equal(ok({ sessionWins: 5, msSinceLastWinAd: LONG }), true);
 });
 
-test('interstitial: 3 minute gap since the last full-screen ad', () => {
-  assert.equal(ok({ msSinceLastAd: INTERSTITIAL_MIN_GAP_MS - 1 }), false);
-  assert.equal(ok({ msSinceLastAd: INTERSTITIAL_MIN_GAP_MS }), true);
+test('win ad: 3 minute gap after the first one', () => {
+  assert.equal(ok({ sessionWins: 3, msSinceLastWinAd: INTERSTITIAL_MIN_GAP_MS - 1 }), false);
+  assert.equal(ok({ sessionWins: 3, msSinceLastWinAd: INTERSTITIAL_MIN_GAP_MS }), true);
 });
 
-test('interstitial: max one per session before the 3rd session win', () => {
-  assert.equal(ok({ sessionWins: 1, sessionInterstitials: 0 }), true);
-  assert.equal(ok({ winCount: 4, sessionWins: 2, sessionInterstitials: 1 }), false);
-  // from the 3rd win of the session the normal caps apply again
-  assert.equal(ok({ winCount: 6, sessionWins: 3, sessionInterstitials: 1 }), true);
-  assert.equal(ok({
-    winCount: 6, sessionWins: 3, sessionInterstitials: 1, msSinceLastAd: 1000,
-  }), false);
-});
-
-test('interstitial: bad input never allows an ad', () => {
+test('win ad: bad input never allows an ad', () => {
   assert.equal(interstitialAllowed({}), false);
-  assert.equal(ok({ msSinceLastAd: NaN }), false);
+  assert.equal(interstitialAllowed(), false);
+  assert.equal(ok({ sessionWins: 0 }), false);
+  assert.equal(ok({ sessionWins: 3, msSinceLastWinAd: NaN }), false);
+});
+
+test('crash ad: every 3rd crash', () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 9].map(crashAdDue), [false, false, false, true, false, false, true, true]);
+  assert.equal(crashAdDue(undefined), false);
+  assert.equal(crashAdDue(NaN), false);
 });
 
 test('rewarded gap', () => {
