@@ -1,6 +1,0 @@
-state/
-data/
-config.local.json
-*.pyc
-__pycache__/
-.env
