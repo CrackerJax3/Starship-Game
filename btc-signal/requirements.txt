@@ -1,0 +1,5 @@
+numpy>=1.26
+pandas>=2.1
+cryptography>=42      # Ed25519 request signing for the official Robinhood Crypto API
+mcp>=1.0              # only needed for --broker robinhood_mcp
+pytest>=8             # tests
