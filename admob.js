@@ -9,13 +9,14 @@ import { isAdsRemoved } from './inapppurchase.js';
 import { track, setAnalyticsEnabled } from './analytics.js';
 import { interstitialAllowed, rewardedGapOk, crashAdDue } from './adpolicy.js';
 import { adIdsFor } from './adids.js';
+import { TEST_ADS_BUILD } from './testads.js';
 
 // ─── AdMob IDs ────────────────────────────────────────────────────────────────
 // Per-platform IDs live in adids.js. Android and iOS both use their real IDs.
 const PLATFORM = Capacitor.getPlatform(); // 'android' | 'ios' | 'web'
 
-// Flip to true while developing so you never click your own live ads
-const USE_TEST_ADS = false;
+// Live ads, except in TestFlight test-ads builds (testads.js)
+const USE_TEST_ADS = TEST_ADS_BUILD;
 
 const AD_IDS = adIdsFor(PLATFORM, USE_TEST_ADS);
 const INTERSTITIAL_AD_ID = AD_IDS?.interstitial;

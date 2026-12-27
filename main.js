@@ -42,6 +42,7 @@ import {
   purchasesSupported, restorePurchases, __setDevPrice,
 } from './inapppurchase.js';
 import { REMOVE_ADS } from './products.js';
+import { TEST_ADS_BUILD } from './testads.js';
 import {
   initCosmetics, sprite, onCosmeticsChange, VARIANTS, isUnlocked,
 } from './cosmetics.js';
@@ -2689,6 +2690,26 @@ window.addEventListener('load', () => {
       if (message) showToast(message, 4000);
       updateNoAdsBtn();
     });
+  }
+
+  // TestFlight test-ads builds only: play each kind of ad on demand.
+  if (TEST_ADS_BUILD) {
+    const addTestBtn = (label, play, shown, missed) => {
+      const btn = document.createElement('button');
+      btn.className = 'btn';
+      btn.textContent = label;
+      btn.addEventListener('click', async () => {
+        if (adPlaying) return;
+        adPlaying = true;
+        const ok = (await play().catch(() => false)) === true;
+        adPlaying = false;
+        previousFrame = 0;
+        showToast(ok ? shown : missed, 4000);
+      });
+      restoreBtn.before(btn);
+    };
+    addTestBtn('TEST: full-screen ad', showInterstitialAd, 'Full-screen ad worked', 'No ad loaded yet. Wait 30 seconds and try again.');
+    addTestBtn('TEST: reward video', showRewardedAd, 'Reward earned: the video ad worked', 'No reward: no ad loaded yet, or it was closed early.');
   }
 
   initHangar({

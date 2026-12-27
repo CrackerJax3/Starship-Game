@@ -1,4 +1,5 @@
 name: iOS build → TestFlight
+run-name: ${{ inputs.test_ads && 'iOS TEST ADS build (do not submit)' || 'iOS build → TestFlight' }}
 
 # The only place iOS builds happen (there is no Mac in this project).
 # Manual only: Actions → "iOS build → TestFlight" → Run workflow (once this
@@ -18,6 +19,10 @@ on:
         description: Upload the signed IPA to App Store Connect / TestFlight
         type: boolean
         default: true
+      test_ads:
+        description: "TestFlight testing only: Google test ads, ignore Remove Ads. Never submit this build for review"
+        type: boolean
+        default: false
       status_only:
         description: Only report the latest builds' processing and TestFlight state (no build)
         type: boolean
@@ -132,6 +137,8 @@ jobs:
         run: npm test
 
       - name: Build web app
+        env:
+          VITE_TEST_ADS: ${{ inputs.test_ads && '1' || '' }}
         run: npm run build
 
       - name: Sync Capacitor iOS project

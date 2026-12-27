@@ -64,7 +64,14 @@ test('release builds use live ads (USE_TEST_ADS is off)', async () => {
   const src = await read('../admob.js');
   const m = src.match(/const USE_TEST_ADS = (\w+);/);
   assert.ok(m, 'USE_TEST_ADS declaration missing');
-  assert.equal(m[1], 'false');
+  assert.equal(m[1], 'TEST_ADS_BUILD');
+  // Off unless the build sets VITE_TEST_ADS=1, which only the opt-in
+  // test_ads input of the iOS workflow does.
+  const { TEST_ADS_BUILD } = await import('../testads.js');
+  assert.equal(TEST_ADS_BUILD, false);
+  const wf = await read('../.github/workflows/ios-testflight.yml');
+  assert.match(wf, /test_ads:\n\s+description: [^\n]+\n\s+type: boolean\n\s+default: false/);
+  assert.equal([...wf.matchAll(/VITE_TEST_ADS/g)].length, 1);
 });
 
 test('Info.plist has the ATT prompt text and skips export compliance', async () => {

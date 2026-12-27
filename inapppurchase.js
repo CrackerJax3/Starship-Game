@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { track } from './analytics.js';
+import { TEST_ADS_BUILD } from './testads.js';
 import {
   PRODUCTS, REMOVE_ADS, storeIdFor as storeIdOn, catalogIdFor as catalogIdOn, purchasePlatformFor,
 } from './products.js';
@@ -56,6 +57,7 @@ export function ownedProducts() {
 }
 
 export function isAdsRemoved() {
+  if (TEST_ADS_BUILD) return false; // testers may have bought Remove Ads
   return _owned.has(REMOVE_ADS);
 }
 
