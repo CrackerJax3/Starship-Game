@@ -107,10 +107,11 @@ jobs:
   ios:
     needs: secrets
     if: needs.secrets.outputs.ready == 'true' && !inputs.status_only && (inputs.release_action == 'none' || inputs.release_action == '')
-    # Stay on arm64: Intel runner VMs share one machine identity, so automatic
-    # signing on a second Intel run finds the first run's development
-    # certificate without its private key and the archive fails.
-    runs-on: macos-latest
+    # GitHub's arm64 Macs were full on 2026-12-27 and drop a job after 15 minutes
+    # unassigned; the Intel ones start at once. Intel VMs share one machine
+    # identity, which broke signing at archive time, but the archive is now
+    # unsigned and only the export signs, so that no longer applies.
+    runs-on: macos-26-intel
     timeout-minutes: 60
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
