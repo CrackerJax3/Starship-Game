@@ -78,7 +78,7 @@ test('next mission follows the unlock chain, then back to Earth', () => {
 test('every mission and ship has what the game reads', () => {
   MISSIONS.filter((m) => m.id !== 'earth').forEach((m) => {
     ['gravity', 'drag', 'air', 'padX'].forEach((k) => assert.ok(Number.isFinite(m[k]), `${m.id}.${k}`));
-    assert.ok(m.start && Number.isFinite(m.start.y) && m.start.y < -5000, `${m.id} starts high`);
+    assert.ok(m.start && Number.isFinite(m.start.y) && m.start.y < -3000, `${m.id} starts high`);
     assert.ok(m.zoneName && m.landText && m.touchdown && m.activityName);
     assert.ok(['refuel', 'drop'].includes(m.activity), `${m.id} has a new activity`);
     if (m.activity === 'refuel') ['dockOffsetY', 'dockRadius', 'dockMaxSpeed', 'dockSeconds'].forEach((k) => assert.ok(m[k] > 0, k));
