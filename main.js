@@ -45,6 +45,7 @@ import { PadFx } from './launchfx.js';
 import { Plants } from './plants.js';
 import { isHolidaySeason } from './season.js';
 import { LaunchGate, clearHeldInput } from './launch.js';
+import { stickThrust } from './stick.js';
 import {
   initPurchases, purchaseRemoveAds, isAdsRemoved, getPrice, ownedProducts, onOwnershipChange,
   purchasesSupported, restorePurchases, __setDevPrice,
@@ -139,6 +140,8 @@ window.addEventListener('keyup', ({ code }) => {
 
 function touchMouseReleased() {
   Input.ArrowUp = false;
+  Input.StickUp = false;
+  Input.stickPush = 0;
   Input.MouseDown = false;
   Input.thrustAmplification = null;
   Input.joystickAngle = null;
@@ -181,6 +184,8 @@ function setPosition(e) {
   } else if (e.type === 'touchend' || e.type === 'mouseup') {
     Input.MouseDown = false; // Set MouseDown to false on touchend or mouseup
     Input.ArrowUp = false;
+    Input.StickUp = false;
+    Input.stickPush = 0;
     Input.thrustAmplification = 0;
     Input.joystickAngle = null;
     Input.x = joystickCenter.x;
@@ -214,8 +219,12 @@ function setPosition(e) {
       Input.y = clientY;
     }
 
-    // Update control inputs based on joystick position
-    Input.ArrowUp = Input.y < joystickCenter.y;
+    // Stick pushed up: starts the countdown (launch.js). In flight the stick
+    // never fires thrust on its own: the ship turns toward it and thrusts
+    // along its nose (stickThrust in stick.js), so pushing up while the nose
+    // points elsewhere no longer shoves the ship sideways.
+    Input.StickUp = Input.y < joystickCenter.y;
+    Input.stickPush = Math.min(1, distance / joystickRadius);
 
     // Calculate the joystick angle for direct rocket pointing
     const jdx = Input.x - joystickCenter.x;
@@ -1491,7 +1500,7 @@ class Game {
           engineFiring = true;
         } else if (this.input.joystickAngle !== null && this.input.joystickAngle !== undefined) {
           const jDiff = ((this.input.joystickAngle - this.ship.rotation + 540) % 360) - 180;
-          if (Math.abs(jDiff) <= 20) engineFiring = true;
+          if (stickThrust(jDiff, this.input.stickPush) > 0.05) engineFiring = true;
         }
       }
       setThrust(engineFiring);
@@ -1776,7 +1785,7 @@ class Game {
       const SHAKE_CONSTANT = 0.037;
       this.Camera.x += Math.random() * averageVelocity * SHAKE_CONSTANT - (averageVelocity * SHAKE_CONSTANT) / 2;
       this.Camera.y += Math.random() * averageVelocity * SHAKE_CONSTANT - (averageVelocity * SHAKE_CONSTANT) / 2;
-      if (!this.launched && this.objective.name === 'space' && (this.input.KeyW || this.input.ArrowUp || this.input.Space)) {
+      if (!this.launched && this.objective.name === 'space' && (this.input.KeyW || this.input.ArrowUp || this.input.Space || this.input.StickUp)) {
         this.Camera.x += Math.random() * 100 * SHAKE_CONSTANT - (100 * SHAKE_CONSTANT) / 2;
         this.Camera.y += Math.random() * 100 * SHAKE_CONSTANT - (100 * SHAKE_CONSTANT) / 2;
       }
@@ -1795,9 +1804,9 @@ class Game {
     const ja = this.input.joystickAngle;
     if (!(this.input.KeyW || this.input.Space) && Input.MouseDown && ja !== null && ja !== undefined
       && Number.isFinite(Input.x)) {
-      // stick (it also sets ArrowUp when pushed up): more displacement, longer flame
-      const d = Math.hypot(Input.x - joystickCenter.x, Input.y - joystickCenter.y) / joystickRadius;
-      target = 0.35 + 0.65 * Math.min(1, d);
+      // stick: flame follows the actual thrust (push and nose alignment)
+      const jd = ((ja - this.ship.rotation + 540) % 360) - 180;
+      target = Math.max(0.3, stickThrust(jd, Input.stickPush));
     }
     [this.shipFull, this.shipTop, this.shipBottom].forEach((sh) => {
       const want = engineFiring && sh === this.objective.controlShip ? target : 0;

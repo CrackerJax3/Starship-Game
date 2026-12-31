@@ -5,9 +5,11 @@
 // until it has been let go, so a run can't start (and crash, and restart)
 // by itself in a loop.
 
-// Thrust input: W, up arrow, Space, or the stick pushed up (sets ArrowUp).
+// Thrust input: W, up arrow, Space, or the stick pushed up (StickUp). The
+// stick only starts the countdown this way; in flight it thrusts along the
+// nose (see stickThrust in stick.js).
 export function thrustHeld(input) {
-  return Boolean(input.KeyW || input.ArrowUp || input.Space);
+  return Boolean(input.KeyW || input.ArrowUp || input.Space || input.StickUp);
 }
 
 // Anything still held from before: a thrust key or a finger/mouse on the stick.
@@ -19,7 +21,7 @@ export function controlHeld(input) {
 // next run. Physical keys stay ignored until pressed again (main.js ignores
 // key auto-repeat), and the stick needs a new touch.
 export function clearHeldInput(input) {
-  ['KeyW', 'KeyA', 'KeyD', 'KeyR', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Space', 'Escape', 'MouseDown']
+  ['KeyW', 'KeyA', 'KeyD', 'KeyR', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Space', 'Escape', 'MouseDown', 'StickUp']
     .forEach((k) => { input[k] = false; });
   input.joystickAngle = null;
   input.thrustAmplification = null;

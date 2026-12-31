@@ -1,4 +1,5 @@
 import GameObject from './gameobject.js';
+import { stickThrust } from './stick.js';
 
 const PI_ON_180 = Math.PI / 180;
 
@@ -61,15 +62,20 @@ export default class Ship extends GameObject {
         const target = this.game.input.joystickAngle;
         let diff = ((target - this.rotation + 540) % 360) - 180;
         // Lerp velocity.rotation toward a capped target speed
-        const JOYSTICK_MAX_ROT_SPEED = 150 * this.handling.turn; // deg/s maximum
-        const JOYSTICK_ROT_INERTIA = 12 * this.handling.turn; // lower = more inertia
-        const targetRotVel = Math.sign(diff) * Math.min(Math.abs(diff), JOYSTICK_MAX_ROT_SPEED);
+        const JOYSTICK_MAX_ROT_SPEED = 210 * this.handling.turn; // deg/s maximum (150 felt sluggish)
+        const JOYSTICK_ROT_INERTIA = 14 * this.handling.turn; // lower = more inertia
+        // Turn rate grows with the gap (x4), so the nose swings to the stick
+        // quickly and eases in at the end; it was 1x, which crawled the last
+        // stretch and left thrust waiting.
+        const JOYSTICK_TURN_GAIN = 4;
+        const targetRotVel = Math.sign(diff) * Math.min(Math.abs(diff) * JOYSTICK_TURN_GAIN, JOYSTICK_MAX_ROT_SPEED);
         this.velocity.rotation += (targetRotVel - this.velocity.rotation) * JOYSTICK_ROT_INERTIA * deltaTime;
-        // Thrust in facing direction, scaled by angular alignment with joystick:
-        // thrust only fires when within 20° of joystick direction
-        if (Math.abs(diff) <= 20) {
-          this.velocity.x += Math.cos(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * this.handling.thrust * deltaTime;
-          this.velocity.y += Math.sin(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * this.handling.thrust * deltaTime;
+        // Thrust along the nose only, scaled by how well the nose lines up
+        // with the stick and how far the stick is pushed (see stick.js)
+        const power = stickThrust(diff, this.game.input.stickPush);
+        if (power > 0) {
+          this.velocity.x += Math.cos(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * this.handling.thrust * power * deltaTime;
+          this.velocity.y += Math.sin(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * this.handling.thrust * power * deltaTime;
         }
       } else if (!this.game.input.KeyA && !this.game.input.ArrowLeft && !this.game.input.KeyD && !this.game.input.ArrowRight) {
         this.velocity.rotation = 0;

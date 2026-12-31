@@ -23,3 +23,21 @@ test('chevron tip lies along the angle, wings symmetric', () => {
   assert.ok(close(a.y, b.y) && a.y > tip.y);
   assert.ok(close(a.x - 100, 100 - b.x));
 });
+
+test('stick thrust: only along the nose, fading as it points away', async () => {
+  const { stickThrust } = await import('../stick.js');
+  assert.equal(stickThrust(0, 1), 1);
+  assert.equal(stickThrust(15, 1), 1);
+  assert.ok(close(stickThrust(27.5, 1), 0.5));
+  assert.equal(stickThrust(40, 1), 0);
+  assert.equal(stickThrust(-90, 1), 0, 'stick up while the nose points sideways: no thrust');
+  assert.equal(stickThrust(180, 1), 0);
+});
+
+test('stick thrust: a small push is a gentle burn, past 60% is full', async () => {
+  const { stickThrust, MIN_POWER } = await import('../stick.js');
+  assert.ok(close(stickThrust(0, 0), MIN_POWER));
+  assert.ok(stickThrust(0, 0.3) > MIN_POWER && stickThrust(0, 0.3) < 1);
+  assert.equal(stickThrust(0, 0.6), 1);
+  assert.equal(stickThrust(0, undefined), 1);
+});
