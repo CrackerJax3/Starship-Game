@@ -534,6 +534,90 @@
 		}
 		.report-flag:active { background: rgba(255, 120, 120, 0.15); }
 		.report-flag.reported { color: rgba(255, 255, 255, 0.25); cursor: default; }
+		/* Start menu: title on top, the live pad in the middle, a sheet of
+		   choices at the bottom. No box, so the game shows through. */
+		#overlay-start { z-index: 12; }
+		.start-overlay {
+			flex-direction: column;
+			justify-content: space-between;
+			align-items: stretch;
+			color: #fff;
+			background:
+				linear-gradient(to bottom, rgba(3, 8, 22, 0.78) 0%, rgba(3, 8, 22, 0.15) 22%, rgba(3, 8, 22, 0) 34%,
+					rgba(3, 8, 22, 0) 46%, rgba(3, 8, 22, 0.82) 64%, rgba(3, 8, 22, 0.96) 100%);
+		}
+		.start-overlay * { touch-action: manipulation; }
+		.start-top { text-align: center; padding: 18px 16px 0; }
+		.start-title { display: flex; flex-direction: column; align-items: center; line-height: 0.95; margin: 0; }
+		.start-title-main {
+			font-size: clamp(44px, 13vw, 76px); font-weight: 700; letter-spacing: 2px; text-transform: uppercase;
+			background: linear-gradient(180deg, #ffffff 0%, #cfe0ff 55%, #8fb4ff 100%);
+			-webkit-background-clip: text; background-clip: text; color: transparent;
+			filter: drop-shadow(0 3px 10px rgba(0, 0, 0, 0.55));
+		}
+		.start-title-sub { font-size: clamp(17px, 4.6vw, 24px); font-weight: 600; letter-spacing: 6px; text-transform: uppercase; color: #ffb36b; margin-top: 6px; }
+		.start-pilot {
+			margin-top: 12px; display: inline-flex; align-items: center; gap: 6px;
+			padding: 6px 12px; border-radius: 999px; font: inherit; font-size: 0.95em; color: rgba(255, 255, 255, 0.85);
+			background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.22); cursor: pointer;
+		}
+		.start-pilot b { color: #fff; }
+		.start-pilot-edit { color: #7fc4ff; font-size: 0.85em; margin-left: 4px; }
+		.start-sheet { width: min(460px, 100%); margin: 0 auto; padding: 0 16px 14px; box-sizing: border-box; }
+		.start-launch {
+			width: 100%; display: flex; flex-direction: column; align-items: center; gap: 2px;
+			padding: 14px 12px 12px; border-radius: 14px; border: 0; cursor: pointer; color: #fff; font: inherit;
+			background: linear-gradient(180deg, #ff9a3c 0%, #f2632b 100%);
+			box-shadow: 0 6px 22px rgba(242, 99, 43, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+		}
+		.start-launch:active { transform: translateY(1px); filter: brightness(0.96); }
+		.start-launch-label { font-size: 1.9em; font-weight: 700; letter-spacing: 3px; text-transform: uppercase; line-height: 1; }
+		.start-launch-sub { font-size: 0.92em; color: rgba(255, 255, 255, 0.9); }
+		.start-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+		.start-mode {
+			display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 10px 4px 9px;
+			border-radius: 12px; color: #fff; font: inherit; cursor: pointer;
+			background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.16);
+		}
+		.start-mode.current { border-color: #ffd27a; background: rgba(255, 210, 122, 0.1); }
+		.start-mode.locked { opacity: 0.5; }
+		.start-mode-name { font-weight: 700; font-size: 1.05em; }
+		.start-mode-sub { font-size: 0.78em; color: rgba(255, 255, 255, 0.65); line-height: 1.15; text-align: center; }
+		.planet { width: 34px; height: 34px; border-radius: 50%; margin-bottom: 5px; display: grid; place-items: center; }
+		.planet-moon { background: radial-gradient(circle at 35% 30%, #f2f2f5 0%, #b9b9c2 45%, #6d6d78 100%); box-shadow: inset -5px -4px 0 rgba(0, 0, 0, 0.18), 0 0 12px rgba(220, 225, 255, 0.35); }
+		.planet-mars { background: radial-gradient(circle at 35% 30%, #ffb08a 0%, #d8592c 50%, #7d2410 100%); box-shadow: inset -5px -4px 0 rgba(0, 0, 0, 0.2), 0 0 12px rgba(255, 120, 70, 0.4); }
+		.planet-daily { border-radius: 9px; background: linear-gradient(180deg, #7fe3ff 0 30%, #e9f8ff 30% 100%); box-shadow: 0 0 12px rgba(127, 227, 255, 0.35); }
+		.planet-daily b { color: #0a2a44; font-size: 15px; margin-top: 8px; }
+		.start-mode.locked .planet { filter: grayscale(1); }
+		.start-tools { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 12px; }
+		.start-tool {
+			display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 2px;
+			border-radius: 10px; color: rgba(255, 255, 255, 0.85); font: inherit; font-size: 0.8em; text-decoration: none;
+			background: none; border: 0; cursor: pointer;
+		}
+		.start-tool:active { background: rgba(255, 255, 255, 0.08); }
+		.start-tool svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+		.start-foot { text-align: center; font-size: 0.7em; color: rgba(255, 255, 255, 0.45); margin: 8px 0 0; }
+		#start-board { background: rgba(10, 20, 40, 0.97); border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 14px; padding: 12px; }
+		.start-board-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+		.start-board-head h2 { font-size: 1.2em; margin: 0; }
+		.start-back { font: inherit; color: #7fc4ff; background: none; border: 0; padding: 6px 4px; cursor: pointer; }
+		.start-board-scroll { max-height: 42vh; max-height: 42dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+		.start-board-scroll, .start-board-scroll * { touch-action: pan-y; }
+		#start-board-table { width: 100%; border-collapse: collapse; font-size: 0.95em; }
+		#start-board-table th { color: rgba(255, 255, 255, 0.5); font-weight: normal; padding: 4px 6px; text-align: left; border-bottom: 1px solid rgba(255, 255, 255, 0.1); }
+		#start-board-table td { padding: 5px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+		#start-board-table tr.highlight td { color: #ffd700; font-weight: bold; }
+		#start-board-status { color: rgba(255, 255, 255, 0.5); font-size: 0.85em; margin: 4px 0; }
+		@media (max-height: 640px) {
+			.start-title-main { font-size: 40px; }
+			.start-launch { padding: 10px; }
+			.start-launch-label { font-size: 1.5em; }
+			.planet { width: 26px; height: 26px; margin-bottom: 3px; }
+		}
+		@media (prefers-reduced-motion: reduce) { .start-launch:active { transform: none; } }
+		#overlay-pause .pause-menu-buttons .btn-mainmenu { grid-column: 1 / -1; }
+		body.start-open #burger-btn { display: none; }
 		.btn-daily { border-color: rgba(127, 227, 255, 0.55); color: #bff1ff; }
 		.btn-missions { border-color: rgba(255, 170, 110, 0.6); color: #ffd9bf; }
 		.win-mission { width: 100%; margin: 8px 0 !important; }
@@ -801,6 +885,7 @@
 			<p class="lb-hint">Tap a name to hide it, or the flag to report it. Contact: <a href="mailto:subotix.llc@gmail.com">subotix.llc@gmail.com</a></p>
 			</div>
 			<div class="pause-menu-buttons">
+				<button class="btn btn-mainmenu" id="pause-menu-btn">Main menu</button>
 				<button class="btn" id="pause-restart-btn">Restart</button>
 				<button class="btn btn-missions" id="pause-missions-btn">🚀 Missions &amp; ships</button>
 				<button class="btn btn-daily" id="pause-daily-btn">📅 Daily challenge</button>
@@ -880,12 +965,81 @@
 			<p>Enter your callsign to appear on the global leaderboard.</p>
 			<input type="text" id="player-name-input" maxlength="20" placeholder="Your callsign..." autocomplete="off" aria-label="Callsign" />
 			<p id="name-error" role="alert" style="display:none;color:#ff8a80;margin:-8px 0 12px;font-size:0.9em;"></p>
-			<button class="btn btn-primary" id="play-btn">Play</button>
+			<button class="btn btn-primary" id="play-btn">Continue</button>
 			<nav class="name-links" aria-label="About the game">
 				<a href="./how-to-play/">How to play</a>
 				<a class="web-only" href="https://play.google.com/store/apps/details?id=com.crackerjax3.starshiplander" target="_blank" rel="noopener">Get the Android app</a>
 				<a href="https://jaxyuen.com/" target="_blank" rel="noopener">More by Jackson Yuen</a>
 			</nav>
+		</div>
+	</div>
+
+	<!-- Start menu: what the game opens on (and "Main menu" in the pause menu).
+	     The live launch pad shows through the middle. Wired in main.js. -->
+	<div id="overlay-start" class="overlay start-overlay" style="display:none" aria-label="Main menu">
+		<div class="start-top">
+			<h1 class="start-title"><span class="start-title-main">Starship</span><span class="start-title-sub">Launch Game 2</span></h1>
+			<button class="start-pilot" id="start-pilot-btn" type="button">Pilot <b id="start-pilot-name">Pilot</b><span class="start-pilot-edit">Edit</span></button>
+		</div>
+		<div class="start-sheet">
+			<div id="start-main">
+				<button class="start-launch" id="start-launch-btn" type="button">
+					<span class="start-launch-label">Launch</span>
+					<span class="start-launch-sub" id="start-launch-sub">Earth orbit · global leaderboard</span>
+				</button>
+				<div class="start-modes">
+					<button class="start-mode" id="start-moon-btn" type="button" data-mission="moon">
+						<span class="planet planet-moon" aria-hidden="true"></span>
+						<span class="start-mode-name">Moon</span>
+						<span class="start-mode-sub" id="start-moon-sub">Fuel run</span>
+					</button>
+					<button class="start-mode" id="start-mars-btn" type="button" data-mission="mars">
+						<span class="planet planet-mars" aria-hidden="true"></span>
+						<span class="start-mode-name">Mars</span>
+						<span class="start-mode-sub" id="start-mars-sub">Supply drop</span>
+					</button>
+					<button class="start-mode" id="start-daily-btn" type="button">
+						<span class="planet planet-daily" aria-hidden="true"><b id="start-daily-day">1</b></span>
+						<span class="start-mode-name">Daily</span>
+						<span class="start-mode-sub" id="start-daily-sub">Challenge</span>
+					</button>
+				</div>
+				<div class="start-tools">
+					<button class="start-tool" id="start-board-btn" type="button">
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v3a5 5 0 0 1-10 0V4zM5 5H3v2a3 3 0 0 0 3 3M19 5h2v2a3 3 0 0 1-3 3M12 12v4M8 20h8M9 16h6v4H9z"/></svg>
+						<span>Leaderboard</span>
+					</button>
+					<button class="start-tool" id="start-ships-btn" type="button">
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c3 2 4.5 5.5 4.5 10l-1.5 5H9l-1.5-5C7.5 7.5 9 4 12 2zM9 17l-3 3v-4l1.8-2M15 17l3 3v-4l-1.8-2M10.5 20.5h3"/><circle cx="12" cy="9" r="1.6"/></svg>
+						<span>Ships</span>
+					</button>
+					<button class="start-tool" id="start-hangar-btn" type="button">
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20c0-3 2-4 4-4 1.5 0 2.5 1 2.5 2.5S9 21 7 21H4zM9.5 15.5 19 6a1.6 1.6 0 0 0-2.2-2.2l-9.5 9.5"/></svg>
+						<span>Hangar</span>
+					</button>
+					<a class="start-tool" id="start-howto-link" href="./how-to-play/">
+						<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17.5v.01"/></svg>
+						<span>How to play</span>
+					</a>
+				</div>
+				<p class="start-foot">Unofficial fan game. Not affiliated with SpaceX.</p>
+			</div>
+			<div id="start-board" style="display:none">
+				<div class="start-board-head">
+					<button class="start-back" id="start-board-back" type="button">‹ Back</button>
+					<h2>Leaderboard</h2>
+				</div>
+				<div class="board-tabs" id="start-tabs"></div>
+				<div class="start-board-scroll">
+					<p id="start-board-status">Loading scores…</p>
+					<table id="start-board-table">
+						<thead>
+							<tr><th>#</th><th>Name</th><th>Time</th><th>Flights</th><th class="report-cell" aria-label="Report"></th></tr>
+						</thead>
+						<tbody id="start-board-body"></tbody>
+					</table>
+				</div>
+			</div>
 		</div>
 	</div>
 
@@ -932,6 +1086,7 @@
 			<button class="btn btn-primary btn-fly" id="close-scoreboard-btn">Fly again</button>
 			<button class="btn btn-missions win-mission" id="win-mission-btn" style="display:none"></button>
 			<div class="scoreboard-buttons">
+				<button class="btn" id="win-menu-btn">Menu</button>
 				<button class="btn" id="scoreboard-share-btn">Share</button>
 				<button class="btn btn-daily" id="win-daily-btn">📅 Daily</button>
 			</div>

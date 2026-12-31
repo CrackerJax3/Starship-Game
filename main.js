@@ -2,7 +2,7 @@ import Scene from './scenes.js';
 import GameObject from './gameobject.js';
 import Ship, { setPhysicsMods, setWind, STANDARD_HANDLING } from './ship.js';
 import {
-  missionById, selectedShipType, recordCleared, recordMissionTime, missionBest, nextMission,
+  missionById, isMissionUnlocked, selectedShipType, recordCleared, recordMissionTime, missionBest, nextMission,
   windAt, hullExtent, MISSION_SURFACE_Y, dockPoint, canDock, stepDock, dropZoneFor, crateResult,
 } from './missions.js';
 import {
@@ -103,7 +103,7 @@ let previousFrame = 0;   // last rAF timestamp — hoisted so ads can reset it
 // object to store all input
 const Input = {};
 // Looked up once: this runs several times a frame and on every touch move.
-const OVERLAY_IDS = ['overlay-name', 'overlay-scoreboard', 'overlay-pause', 'overlay-hangar', 'overlay-preads', 'overlay-missions'];
+const OVERLAY_IDS = ['overlay-name', 'overlay-scoreboard', 'overlay-pause', 'overlay-hangar', 'overlay-preads', 'overlay-missions', 'overlay-start'];
 let overlayEls = null;
 function overlayVisible() {
   if (!overlayEls || overlayEls.some((el) => !el)) overlayEls = OVERLAY_IDS.map((id) => document.getElementById(id));
@@ -2090,71 +2090,8 @@ class Game {
     // }
   }
 
-  Render() {
-    // reset the canvas transform matrix (undo any transformations/rotations)
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const now = performance.now();
-    const view = this.catchCam ? this.catchCam.target : this.ship; // what the camera is on
-    if (this.mission) {
-      // Moon/Mars: their own sky, ground and landing pad
-      renderMissionBackdrop(ctx, {
-        mission: this.mission,
-        Camera: this.Camera,
-        W: window.innerWidth,
-        H: window.innerHeight,
-        viewY: view.y,
-        now,
-        starField: this.starField,
-        hudBottom: this.hudBottom,
-        earthImg: Images.earth,
-      });
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    } else {
-      this.renderEarthBackdrop(view, now);
-    }
-    // Ghost (drawn first so the player's own ship is on top) {
-    this.renderGhost();
-    // }
-    // Moon tanker / Mars outposts and crates (behind the player's ship) {
-    if (this.mission) {
-      renderMissionObjects(ctx, {
-        mission: this.mission,
-        Camera: this.Camera,
-        W: window.innerWidth,
-        H: window.innerHeight,
-        now,
-        tanker: this.missionPhase === 'refuel' || this.tanker ? this.tanker : null,
-        dock: this.missionPhase === 'refuel' ? { progress: this.dockProgress, docked: this.docked } : null,
-        zones: this.zones,
-        baseShip: sprite('shipTop') || Images.shipTop,
-      });
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    }
-    // }
-    // Landing target ring (behind the ships) {
-    this.renderLandingRing();
-    // }
-    // Scene {
-    this.scene.render(ctx, this.Camera);
-    // }
-    // Exhaust flames (additive, on top of the hulls), then smoke/debris/fire {
-    [this.shipFull, this.shipTop, this.shipBottom].forEach((sh) => {
-      const throttle = this.throttles.get(sh) || 0;
-      if (throttle > 0.03) drawExhaust(ctx, this.Camera, sh, throttle, this.airAt(sh.y), now, this.plumeKind(sh), this.mission ? MISSION_SURFACE_Y : PAD_FLOOR_Y);
-    });
-    if (!this.mission) this.padFx.render(ctx, this.Camera, window.innerWidth, window.innerHeight);
-    this.fx.render(ctx, this.Camera, window.innerWidth, window.innerHeight);
-    if (this.mission) {
-      // Mars dust storm in front of the ship
-      renderMissionForeground(ctx, {
-        mission: this.mission, Camera: this.Camera, W: window.innerWidth, H: window.innerHeight, wind: this.missionWind, now, crates: this.crates,
-      });
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    } else {
-      // near clouds pass in front of the vehicle (speed cue)
-      this.clouds.render(ctx, this.Camera, window.innerWidth, window.innerHeight, this.ship.y, true);
-    }
-    // }
+  // Timer, objective, telemetry, arrow and centred alerts.
+  renderHud(now) {
     // UI {
     // Sizes come from the shorter screen side (see hudPx) so a portrait phone
     // gets the same readable text as a desktop. Every HUD string gets a dark
@@ -2395,8 +2332,78 @@ class Game {
     }
     ctx.restore();
     // }
+  }
+
+  Render() {
+    // reset the canvas transform matrix (undo any transformations/rotations)
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const now = performance.now();
+    const view = this.catchCam ? this.catchCam.target : this.ship; // what the camera is on
+    if (this.mission) {
+      // Moon/Mars: their own sky, ground and landing pad
+      renderMissionBackdrop(ctx, {
+        mission: this.mission,
+        Camera: this.Camera,
+        W: window.innerWidth,
+        H: window.innerHeight,
+        viewY: view.y,
+        now,
+        starField: this.starField,
+        hudBottom: this.hudBottom,
+        earthImg: Images.earth,
+      });
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    } else {
+      this.renderEarthBackdrop(view, now);
+    }
+    // Ghost (drawn first so the player's own ship is on top) {
+    this.renderGhost();
+    // }
+    // Moon tanker / Mars outposts and crates (behind the player's ship) {
+    if (this.mission) {
+      renderMissionObjects(ctx, {
+        mission: this.mission,
+        Camera: this.Camera,
+        W: window.innerWidth,
+        H: window.innerHeight,
+        now,
+        tanker: this.missionPhase === 'refuel' || this.tanker ? this.tanker : null,
+        dock: this.missionPhase === 'refuel' ? { progress: this.dockProgress, docked: this.docked } : null,
+        zones: this.zones,
+        baseShip: sprite('shipTop') || Images.shipTop,
+      });
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    // }
+    // Landing target ring (behind the ships) {
+    this.renderLandingRing();
+    // }
+    // Scene {
+    this.scene.render(ctx, this.Camera);
+    // }
+    // Exhaust flames (additive, on top of the hulls), then smoke/debris/fire {
+    [this.shipFull, this.shipTop, this.shipBottom].forEach((sh) => {
+      const throttle = this.throttles.get(sh) || 0;
+      if (throttle > 0.03) drawExhaust(ctx, this.Camera, sh, throttle, this.airAt(sh.y), now, this.plumeKind(sh), this.mission ? MISSION_SURFACE_Y : PAD_FLOOR_Y);
+    });
+    if (!this.mission) this.padFx.render(ctx, this.Camera, window.innerWidth, window.innerHeight);
+    this.fx.render(ctx, this.Camera, window.innerWidth, window.innerHeight);
+    if (this.mission) {
+      // Mars dust storm in front of the ship
+      renderMissionForeground(ctx, {
+        mission: this.mission, Camera: this.Camera, W: window.innerWidth, H: window.innerHeight, wind: this.missionWind, now, crates: this.crates,
+      });
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    } else {
+      // near clouds pass in front of the vehicle (speed cue)
+      this.clouds.render(ctx, this.Camera, window.innerWidth, window.innerHeight, this.ship.y, true);
+    }
+    // }
+    // UI (hidden behind the start menu, which has its own title) {
+    if (!startMenuOpen()) this.renderHud(now);
+    // }
     // First-run tutorial
-    this.renderTutorial();
+    if (!startMenuOpen()) this.renderTutorial();
     // Render the joystick
     renderJoystick(this);
     this.renderJoystickHint();
@@ -2983,6 +2990,60 @@ function hideScoreboard() {
   $('overlay-scoreboard').style.display = 'none';
 }
 
+// --- Start menu ---
+// What the game opens on. The live pad shows through the middle; Launch is
+// the Earth run, the cards start Moon / Mars / the daily, the tools open the
+// leaderboard, ship picker, Hangar and How to play.
+let menuReturn = 'pause'; // where the Missions menu / Hangar go back to
+let nameReturnToStart = false; // the callsign screen goes back to the start menu
+
+function startMenuOpen() {
+  const el = document.getElementById('overlay-start');
+  return Boolean(el && el.style.display !== 'none');
+}
+
+function refreshStartMenu() {
+  $('start-pilot-name').textContent = displayCallsign(savedName() || 'Pilot');
+  const best = parseFloat(localStorage.getItem('bestTime'));
+  $('start-launch-sub').textContent = best > 0
+    ? `Earth orbit · your best ${formatTime(best)}`
+    : 'Earth orbit · global leaderboard';
+  const current = activeGame?.mission?.id || (activeGame?.daily ? 'daily' : 'earth');
+  ['moon', 'mars'].forEach((id) => {
+    const m = missionById(id);
+    const btn = $(`start-${id}-btn`);
+    const unlocked = isMissionUnlocked(id);
+    btn.classList.toggle('locked', !unlocked);
+    btn.classList.toggle('current', current === id);
+    const b = missionBest(id);
+    const kind = id === 'moon' ? 'Fuel run' : 'Supply drop';
+    let sub = kind;
+    if (!unlocked) sub = id === 'moon' ? 'Land on Earth to unlock' : 'Finish the Moon to unlock';
+    else if (b !== null) sub = `${kind} · ${formatTime(b)}`;
+    $(`start-${id}-sub`).textContent = sub;
+    btn.setAttribute('aria-label', unlocked ? m.name : `${m.name}, locked. ${m.lockedHint}`);
+  });
+  const d = dailyFor();
+  $('start-daily-day').textContent = String(Number(d.day.slice(8, 10)));
+  const db = dailyBest(d.day);
+  $('start-daily-sub').textContent = db !== null ? `${d.name} · ${formatTime(db)}` : d.name;
+  $('start-daily-btn').classList.toggle('current', current === 'daily');
+}
+
+function showStartMenu() {
+  $('start-main').style.display = '';
+  $('start-board').style.display = 'none';
+  refreshStartMenu();
+  $('overlay-start').style.display = 'flex';
+  document.body.classList.add('start-open');
+  track('start_menu_open');
+}
+
+function hideStartMenu() {
+  $('overlay-start').style.display = 'none';
+  document.body.classList.remove('start-open');
+}
+
 // --- Name entry setup ---
 window.addEventListener('load', () => {
   const nameOverlay = document.getElementById('overlay-name');
@@ -3010,6 +3071,10 @@ window.addEventListener('load', () => {
     localStorage.setItem('starshipPlayerName', name);
     track('name_set');
     nameOverlay.style.display = 'none';
+    if (nameReturnToStart) {
+      nameReturnToStart = false;
+      showStartMenu();
+    }
   }
 
   playBtn.addEventListener('click', confirmName);
@@ -3020,7 +3085,9 @@ window.addEventListener('load', () => {
   const saved = localStorage.getItem('starshipPlayerName');
   if (saved && checkCallsign(saved).ok) {
     nameOverlay.style.display = 'none';
+    showStartMenu();
   } else {
+    nameReturnToStart = true; // callsign first, then the start menu
     // First visit, or a callsign saved before moderation that is no longer allowed.
     if (saved) showNameError('Your callsign isn\'t allowed any more. Please pick a new one.');
     nameOverlay.style.display = 'flex';
@@ -3050,12 +3117,16 @@ window.addEventListener('load', () => {
     baseShip: () => sprite('shipTop') || Images.shipTop,
     onPick: (id) => {
       if (!activeGame) return;
+      menuReturn = 'pause';
       if ((activeGame.mission?.id || 'earth') === id && !activeGame.daily) activeGame.restartRun('mission_menu');
       else activeGame.setMission(id);
     },
     // a new ship mid-mission: restart that mission with it
     onClose: (shipChanged) => {
-      if (shipChanged && activeGame?.mission) activeGame.restartRun('ship_change');
+      if (menuReturn === 'start') {
+        menuReturn = 'pause';
+        showStartMenu();
+      } else if (shipChanged && activeGame?.mission) activeGame.restartRun('ship_change');
       else openPauseMenu();
     },
   });
@@ -3129,6 +3200,7 @@ window.addEventListener('load', () => {
     const nameError = document.getElementById('name-error');
     nameError.textContent = '';
     nameError.style.display = 'none';
+    nameReturnToStart = false;
     document.getElementById('overlay-name').style.display = 'flex';
     nameInput.focus();
   });
@@ -3165,6 +3237,7 @@ window.addEventListener('load', () => {
     // back to the screen it was opened from
     onClose: (from) => {
       if (from === 'win') document.getElementById('overlay-scoreboard').style.display = 'flex';
+      else if (from === 'start') showStartMenu();
       else openPauseMenu();
     },
   });
@@ -3258,6 +3331,70 @@ window.addEventListener('load', () => {
   document.getElementById('close-scoreboard-btn').addEventListener('click', (e) => {
     leaveWinScreen(() => game.restartRun('play_again'), e.currentTarget);
   });
+  // Start menu buttons
+  const toMenu = (source) => {
+    game.restartRun(source, { autoLaunch: false }); // back on the pad, waiting
+    showStartMenu();
+  };
+  document.getElementById('start-launch-btn').addEventListener('click', () => {
+    hideStartMenu();
+    track('start_menu_launch', { mode: 'earth' });
+    if (game.mission || game.daily) game.setMission('earth');
+    else game.restartRun('start_menu');
+  });
+  ['moon', 'mars'].forEach((id) => {
+    document.getElementById(`start-${id}-btn`).addEventListener('click', () => {
+      if (!isMissionUnlocked(id)) { showToast(missionById(id).lockedHint, 2500); return; }
+      hideStartMenu();
+      track('start_menu_launch', { mode: id });
+      if (game.mission?.id === id) game.restartRun('start_menu');
+      else game.setMission(id);
+    });
+  });
+  document.getElementById('start-daily-btn').addEventListener('click', () => {
+    hideStartMenu();
+    track('start_menu_launch', { mode: 'daily' });
+    if (game.daily) game.restartRun('start_menu');
+    else game.setDaily(true);
+  });
+  const startBoard = () => renderBoard('start-board-body', 'start-board-status', 10);
+  document.getElementById('start-board-btn').addEventListener('click', () => {
+    document.getElementById('start-main').style.display = 'none';
+    document.getElementById('start-board').style.display = '';
+    renderBoardTabs(document.getElementById('start-tabs'), startBoard);
+    startBoard();
+    track('leaderboard_open', { from: 'start' });
+  });
+  document.getElementById('start-board-back').addEventListener('click', () => {
+    document.getElementById('start-board').style.display = 'none';
+    document.getElementById('start-main').style.display = '';
+  });
+  document.getElementById('start-ships-btn').addEventListener('click', () => {
+    hideStartMenu();
+    menuReturn = 'start';
+    openMissionsMenu();
+  });
+  document.getElementById('start-hangar-btn').addEventListener('click', () => {
+    hideStartMenu();
+    openHangar('start');
+  });
+  document.getElementById('start-pilot-btn').addEventListener('click', () => {
+    hideStartMenu();
+    nameReturnToStart = true;
+    const nameInput = document.getElementById('player-name-input');
+    nameInput.value = localStorage.getItem('starshipPlayerName') || '';
+    document.getElementById('name-error').style.display = 'none';
+    document.getElementById('overlay-name').style.display = 'flex';
+    nameInput.focus();
+  });
+  document.getElementById('pause-menu-btn').addEventListener('click', () => {
+    document.getElementById('overlay-pause').style.display = 'none';
+    toMenu('main_menu');
+  });
+  document.getElementById('win-menu-btn').addEventListener('click', (e) => {
+    leaveWinScreen(() => toMenu('win_menu'), e.currentTarget);
+  });
+
   // Next mission (Moon after Earth, Mars after the Moon, then back to Earth).
   document.getElementById('win-mission-btn').addEventListener('click', (e) => {
     const id = e.currentTarget.dataset.mission;
