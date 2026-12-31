@@ -1,6 +1,12 @@
 import Scene from './scenes.js';
 import GameObject from './gameobject.js';
-import Ship, { setPhysicsMods } from './ship.js';
+import Ship, { setPhysicsMods, setWind, STANDARD_HANDLING } from './ship.js';
+import {
+  missionById, selectedShipType, recordCleared, recordMissionTime, missionBest, nextMission,
+  windAt, hullExtent, MISSION_SURFACE_Y,
+} from './missions.js';
+import { renderMissionBackdrop, renderMissionForeground, shipTypeSprite } from './missionscene.js';
+import { initMissionsMenu, openMissionsMenu } from './missionsmenu.js';
 import {
   submitScore, getTopScores, submitGhost, fetchGhost, getBoard, withFlights,
 } from './leaderboard.js';
@@ -94,7 +100,7 @@ let previousFrame = 0;   // last rAF timestamp — hoisted so ads can reset it
 // object to store all input
 const Input = {};
 // Looked up once: this runs several times a frame and on every touch move.
-const OVERLAY_IDS = ['overlay-name', 'overlay-scoreboard', 'overlay-pause', 'overlay-hangar', 'overlay-preads'];
+const OVERLAY_IDS = ['overlay-name', 'overlay-scoreboard', 'overlay-pause', 'overlay-hangar', 'overlay-preads', 'overlay-missions'];
 let overlayEls = null;
 function overlayVisible() {
   if (!overlayEls || overlayEls.some((el) => !el)) overlayEls = OVERLAY_IDS.map((id) => document.getElementById(id));
@@ -585,6 +591,13 @@ class Game {
     // Daily challenge ({ day, id, name, desc, mods } from daily.js) or null for
     // normal runs. Survives restarts; changed only via setDaily().
     this.daily = null;
+    // Moon/Mars mission (from missions.js) or null for the Earth run. Survives
+    // restarts; changed only via setMission(). Mission runs never go to the
+    // global board.
+    this.mission = null;
+    this.shipType = null; // ship type flown in the current mission
+    this.missionLanded = false; // touched down (checkpoint) in this mission run
+    this.missionWind = 0; // current Mars gust, px/s²
     // object to store info on the current objective
     this.objective = {
       name: 'space', // the current objectives name
@@ -618,6 +631,8 @@ class Game {
     this.scene.add(tower);
     this.chopsticks = new GameObject(1, -130, 0, Images.chopsticks);
     this.scene.add(this.chopsticks);
+    // Earth's set pieces, hidden during Moon/Mars missions
+    this.earthFixtures = [ground, this.plants, launchpad, tower, this.chopsticks];
     this.shipFull = new Ship(0, 0, 0, Images.ship, this);
     this.shipTop = new Ship(0, 0, 0, Images.shipTop, this);
     this.shipBottom = new Ship(0, 0, 0, Images.shipBottom, this);
@@ -635,6 +650,7 @@ class Game {
   applyCosmetics() {
     this.shipFull.image = sprite('ship') || Images.ship;
     this.shipTop.image = sprite('shipTop') || Images.shipTop;
+    if (this.mission) this.shipTop.image = shipTypeSprite(this.shipTop.image, this.shipType);
     this.shipBottom.image = sprite('shipBottom') || Images.shipBottom;
   }
 
@@ -646,8 +662,8 @@ class Game {
     playSound('explosion');
     this.throttles.set(ship, 0);
     this.fx.explode(ship.x, ship.y, ship.image, ship.rotation, {
-      groundY: GROUND_LEVEL + 160,
-      air: airDensity(ship.y),
+      groundY: this.mission ? MISSION_SURFACE_Y : GROUND_LEVEL + 160,
+      air: this.airAt(ship.y),
     });
   }
 
@@ -713,7 +729,145 @@ class Game {
     this.objective.controlShip = this.ship;
     this.ship.addEventListener('update', this.ship.updateControl);
     this.scene.add(this.ship);
+    this.missionLanded = false;
+    this.missionWind = 0;
+    setWind(0);
+    this.shipTop.handling = STANDARD_HANDLING;
+    if (this.mission) this.setupMission();
+    else this.applyCosmetics();
+    this.earthFixtures.forEach((o) => { o.offstage = Boolean(this.mission); });
     this.loadLeaderboard();
+  }
+
+  // Air density for plumes and smoke: Earth's by altitude, a mission's own.
+  airAt(y) {
+    return this.mission ? this.mission.air : airDensity(y);
+  }
+
+  // Moon/Mars: the Starship alone, coming in from above the landing zone.
+  setupMission() {
+    const m = this.mission;
+    this.shipType = selectedShipType();
+    this.scene.remove(this.shipFull);
+    this.shipFull.removeEventListener('update');
+    const sh = this.shipTop;
+    sh.handling = {
+      thrust: this.shipType.thrust, turn: this.shipType.turn, windResist: this.shipType.windResist || 0,
+    };
+    this.applyCosmetics();
+    sh.gravity = true;
+    sh.x = m.start.x;
+    sh.y = m.start.y;
+    sh.rotation = m.start.rotation;
+    sh.velocity.x = m.start.vx;
+    sh.velocity.y = m.start.vy;
+    sh.velocity.rotation = 0;
+    sh.removeEventListener('update');
+    this.ship = sh;
+    this.objective.controlShip = sh;
+    sh.addEventListener('update', sh.updateControl);
+    this.scene.add(sh);
+    this.setLandingObjective();
+    // start the camera on the ship, not on the Earth pad
+    this.Camera.x = window.innerWidth / 2 - sh.x;
+    this.Camera.y = window.innerHeight / 2 - sh.y;
+  }
+
+  setLandingObjective() {
+    const m = this.mission;
+    this.objective.name = m.zoneName;
+    this.objective.text = m.landText;
+    this.objective.type = 'location';
+    this.objective.x = m.padX;
+    // ship centre when standing upright on the pad deck
+    this.objective.y = MISSION_SURFACE_Y - this.halfLen(this.shipTop);
+  }
+
+  // Half the ship's length (its sprite points along x). Falls back to the
+  // standard sprite's size while the image is still loading.
+  halfLen(ship) {
+    const t = this.mission ? this.shipType : null;
+    return (ship.image.width || 199 * (t ? t.len : 1)) / 2;
+  }
+
+  // ship.js asks this each frame during a mission: has the hull touched the ground?
+  missionHitsGround(ship) {
+    if (!ship.gravity) return false; // resting on the pad before lift-off
+    const t = this.shipType;
+    const halfWid = (ship.image.height || 75 * (t ? t.wid : 1)) / 2;
+    return ship.y + hullExtent(ship.rotation, this.halfLen(ship), halfWid) > MISSION_SURFACE_Y + 6;
+  }
+
+  // Touched down on the Moon/Mars pad (the settle animation has finished).
+  onMissionTouchdown() {
+    const m = this.mission;
+    this.missionLanded = true;
+    this.checkpointTime = this.missionTime;
+    this.fx.dustPuff(this.ship.x, MISSION_SURFACE_Y - 4, 12);
+    this.fx.addShake(5);
+    vibrate([200, 100, 400]);
+    track('checkpoint', { stage: `${m.id}_touchdown`, mission_ms: Math.round(this.missionTime) });
+    if (!m.ascent) {
+      this.won = true;
+      return;
+    }
+    this.checkpointText = m.touchdown;
+    this.checkpointSub = 'Checkpoint saved';
+    this.checkpointTextTimer = 3000;
+    const token = this.deployToken;
+    setTimeout(() => {
+      if (token !== this.deployToken || this.mission !== m) return; // restarted meanwhile
+      this.startMissionAscent();
+    }, 1600);
+  }
+
+  // Moon: lift off again and reach the orbit point. Gravity stays off until
+  // the first thrust so the ship doesn't drop through the pad.
+  startMissionAscent() {
+    const m = this.mission;
+    const sh = this.shipTop;
+    sh.removeEventListener('update');
+    sh.gravity = false;
+    sh.velocity.x = sh.velocity.y = sh.velocity.rotation = 0;
+    this.ship = sh;
+    this.objective.controlShip = sh;
+    sh.addEventListener('update', sh.updateControl);
+    this.objective.name = m.ascentName;
+    this.objective.text = m.ascentText;
+    this.objective.type = 'location';
+    this.objective.x = m.padX + m.ascent.dx;
+    this.objective.y = m.ascent.y;
+  }
+
+  // Crash after touchdown: back on the pad, ready to lift off (+1s).
+  resetToMissionPad(noPenalty = false) {
+    this.scene.remove(this.shipTop);
+    this.shipTop.x = this.mission.padX;
+    this.shipTop.y = MISSION_SURFACE_Y - this.halfLen(this.shipTop);
+    this.shipTop.rotation = 270;
+    this.scene.add(this.shipTop);
+    this.startMissionAscent();
+    this.won = false;
+    this.descentAlerts = { 40: false, 30: false, 20: false };
+    this.invertPromptTimer = 0;
+    if (!noPenalty) this.penaltyMs += 1000;
+    this.missionStartTime = performance.now() - this.checkpointTime;
+  }
+
+  // Enter a mission ('moon', 'mars') or go back to the Earth run ('earth' or
+  // null). Starts a fresh run either way.
+  setMission(id) {
+    const m = id && id !== 'earth' ? missionById(id) : null;
+    this.mission = m;
+    this.setDailyMods(null);
+    if (m) setPhysicsMods({ gravity: m.gravity, drag: m.drag });
+    this.ghostRequest += 1;
+    this.ghost = null;
+    this.pendingGhost = null;
+    this.splitText = '';
+    track(m ? 'mission_start' : 'mission_leave', m ? { mission: m.id, ship: selectedShipType().id } : {});
+    this.restartRun(m ? `mission_${m.id}` : 'leave_mission');
+    if (m) showToast(`${m.icon} ${m.name} · ${selectedShipType().name} · local best only`, 3500);
   }
 
   resetToCheckpoint(noPenalty = false) {
@@ -820,8 +974,8 @@ class Game {
       until: performance.now() + CRASH_HOLD_MS,
       reason,
       selfDestruct,
-      inLanding: this.objective.name === 'landing pad',
-      hasCheckpoint: this.checkpointBoosterLanded || this.checkpointInSpace,
+      inLanding: this.objective.name === 'landing pad' || this.objective.name === 'landing zone',
+      hasCheckpoint: this.checkpointBoosterLanded || this.checkpointInSpace || this.missionLanded,
     };
   }
 
@@ -877,6 +1031,15 @@ class Game {
   // Automatically consumes a penalty waiver if the player has one.
   // Returns { resumed: whether a checkpoint was used, penalty: whether +1s was added }.
   doReset(noPenalty = false) {
+    if (this.mission && this.missionLanded) {
+      let waivedM = noPenalty;
+      if (!waivedM && this.penaltyWaivers > 0) {
+        this.penaltyWaivers -= 1;
+        waivedM = true;
+      }
+      this.resetToMissionPad(waivedM);
+      return { resumed: true, penalty: !waivedM };
+    }
     if (!this.checkpointBoosterLanded && !this.checkpointInSpace) {
       // Back on the pad, waiting for the player. Auto-launching here looped
       // forever: liftoff with no thrust drops the ship onto the pad -> crash
@@ -982,6 +1145,7 @@ class Game {
   // use modified physics, so they never race (or record) leaderboard ghosts
   // and never submit to the global board (see handleWin).
   setDaily(on) {
+    this.mission = null; // the daily is an Earth run
     this.setDailyMods(on ? dailyFor() : null);
     this.ghostRequest += 1; // drop any ghost load still in flight
     this.ghost = null;
@@ -1003,7 +1167,7 @@ class Game {
   // falling back to the player's own best run stored on this device.
   async loadGhost() {
     const request = ++this.ghostRequest;
-    if (!ghostsEnabled() || this.daily) { this.ghost = null; return; }
+    if (!ghostsEnabled() || this.daily || this.mission) { this.ghost = null; return; }
     const playerName = localStorage.getItem('starshipPlayerName') || '';
     let ghost = null;
     for (const entry of ghostCandidates(this.topScores, playerName)) { // eslint-disable-line no-restricted-syntax
@@ -1114,15 +1278,19 @@ class Game {
           this.missionStartTime = performance.now();
           if (this.pendingGhost) { this.ghost = this.pendingGhost; this.pendingGhost = null; }
           track('run_start');
-          this.padFx.ignite(); // the deluge water flashes to steam
-          // move and rotate the ship slightly
-          //this.ship.x = -20;
-          this.ship.rotation = -91;
+          if (!this.mission) {
+            this.padFx.ignite(); // the deluge water flashes to steam
+            // move and rotate the ship slightly
+            //this.ship.x = -20;
+            this.ship.rotation = -91;
+          }
           vibrate([100, 50, 100, 50, 200]);
         }
         this.scene.update(deltaTime);
       }
-      if (this.objective.name === 'space') {
+      if (this.mission) {
+        this.updateMission(deltaTime);
+      } else if (this.objective.name === 'space') {
         if (this.ship.y < this.objective.y) {
           // update the objective
           this.objective.name = 'correct position';
@@ -1280,13 +1448,18 @@ class Game {
       this.updateTutorial(deltaTime, engineFiring);
       this.engineFiring = engineFiring;
       this.updateExhaust(deltaTime, engineFiring);
+      // Moon ascent: gravity comes back with the first thrust off the pad
+      if (this.mission && this.missionLanded && !this.shipTop.gravity && engineFiring
+        && this.objective.controlShip === this.shipTop) {
+        this.shipTop.gravity = true;
+      }
       // update mission timer
       if (this.launched && !this.won) {
         this.missionTime = performance.now() - this.missionStartTime;
         this.recorder.sample(this);
       }
       // descent altitude warnings (during landing phases only)
-      if (this.objective.name === 'landing pad' && this.objective.controlShip && this.ship.velocity.y > 30) {
+      if ((this.objective.name === 'landing pad' || this.objective.name === 'landing zone') && this.objective.controlShip && this.ship.velocity.y > 30) {
         const altKm = Math.abs(this.ship.y) / 200;
         if (altKm <= 40 && !this.descentAlerts[40]) {
           this.descentAlerts[40] = true;
@@ -1323,6 +1496,45 @@ class Game {
     this.updateCamera(deltaTime);
   }
 
+  // Moon/Mars objectives: land on the pad, then (Moon) climb to the orbit point.
+  updateMission() {
+    const m = this.mission;
+    // Mars wind (only while flying)
+    this.missionWind = this.launched ? windAt(m, this.missionTime / 1000) : 0;
+    setWind(this.missionWind);
+    const sh = this.ship;
+    if (this.objective.name === m.zoneName && this.objective.controlShip === sh) {
+      this.objective.y = MISSION_SURFACE_Y - this.halfLen(sh); // sprite may have loaded since
+      if (Math.abs(sh.x - this.objective.x) < CAPTURE_HALF_PX && Math.abs(sh.y - this.objective.y) < CAPTURE_HALF_PX
+        && sh.rotation > 220 && sh.rotation < 320) {
+        const game = this;
+        const tx = this.objective.x;
+        const ty = this.objective.y;
+        sh.removeEventListener('update');
+        sh.addEventListener('update', function settle(dt) {
+          if (this.landAt(tx, ty, dt)) {
+            this.removeEventListener('update');
+            game.onMissionTouchdown();
+          }
+        });
+        this.objective.controlShip = null;
+        this.objective.text = '';
+        this.objective.type = 'animation';
+        this.catchFlash = { x: tx, y: ty, at: performance.now() };
+        this.fx.dustPuff(sh.x, MISSION_SURFACE_Y - 4);
+        this.descentAlerts = { 40: false, 30: false, 20: false };
+        this.invertPromptTimer = 0;
+      }
+    } else if (m.ascent && this.objective.name === m.ascentName && this.objective.controlShip === sh) {
+      if (Math.hypot(sh.x - this.objective.x, sh.y - this.objective.y) < 1000) {
+        this.objective.controlShip = null;
+        this.objective.text = '';
+        this.objective.type = 'animation';
+        this.won = true;
+      }
+    }
+  }
+
   // A landing: save local bests and medal, submit normal runs to the global
   // board (daily runs stay on this device), then show the win screen once the
   // landing moment has played.
@@ -1341,9 +1553,11 @@ class Game {
       ghost: racedGhost ? racedGhost.source : 'none',
       ghost_beaten: racedGhost ? Number(baseTime < racedGhost.time) : 0,
       daily: this.daily ? this.daily.id : 'none',
+      mission: this.mission ? this.mission.id : 'earth',
+      ship: this.mission ? this.shipType.id : 'starship',
     });
     // Taken now, before anything else moves; only kept for a personal best.
-    const recording = this.daily ? null : this.recorder.finish(this);
+    const recording = this.daily || this.mission ? null : this.recorder.finish(this);
 
     // No forced ad after this win and a video is loaded: offer to take 1s off
     // before the time is saved or sent to the leaderboard (scores can't be
@@ -1370,7 +1584,15 @@ class Game {
     const medal = medalFor(finalTime);
     const result = {
       time: finalTime, medal, daily: this.daily, playerName, unlocked: [],
+      mission: this.mission, shipType: this.mission ? this.shipType : null,
     };
+    // Landing a mission (Earth included, daily or not) can unlock the next
+    // mission and new ship types.
+    const gained = recordCleared(this.mission ? this.mission.id : 'earth');
+    result.newMissions = gained.missions;
+    result.newShips = gained.ships;
+    gained.missions.forEach((m) => track('mission_unlocked', { mission: m.id }));
+    gained.ships.forEach((t) => track('ship_unlocked', { ship: t.id }));
     // Shown after a beat, unless the player restarted in the meantime.
     const shown = new Promise((resolve) => {
       setTimeout(() => {
@@ -1379,6 +1601,13 @@ class Game {
         resolve();
       }, delay);
     });
+
+    if (this.mission) {
+      const b = recordMissionTime(this.mission.id, finalTime);
+      Object.assign(result, { prevBest: b.prevBest, isBest: b.isBest });
+      track('mission_win', { mission: this.mission.id, ship: this.shipType.id, final_ms: Math.round(finalTime), is_best: Number(b.isBest) });
+      return;
+    }
 
     if (this.daily) {
       const d = recordDaily(finalTime, this.daily.day);
@@ -1463,7 +1692,7 @@ class Game {
       const throttle = cur + (want - cur) * Math.min(1, deltaTime * (want > cur ? 10 : 14));
       this.throttles.set(sh, throttle);
       if (throttle < 0.3 || !this.launched) return;
-      const air = airDensity(sh.y);
+      const air = this.airAt(sh.y);
       const back = (sh.rotation + 180) * PI_ON_180;
       const kind = this.plumeKind(sh);
       const { len, D } = plumeSize(sh, kind, throttle, air);
@@ -1475,7 +1704,7 @@ class Game {
       }
       const ny = sh.y + Math.sin(back) * (sh.image.width * 0.48 + len);
       const groundY = PAD_FLOOR_Y;
-      if (ny > groundY - 400) {
+      if (!this.mission && ny > groundY - 400) {
         // plume tail near the pad: feed the steam cloud (capped in PadFx)
         this.padBillow = Math.max(this.padBillow, throttle * Math.min(1, (ny - (groundY - 400)) / 300));
       }
@@ -1515,7 +1744,7 @@ class Game {
         ctx.restore();
       }
     }
-    if (this.objective.name !== 'landing pad' || !this.objective.controlShip || this.crashHold) return;
+    if ((this.objective.name !== 'landing pad' && this.objective.name !== 'landing zone') || !this.objective.controlShip || this.crashHold) return;
     const x = this.objective.x + this.Camera.x;
     const y = this.objective.y + this.Camera.y;
     const r = 90;
@@ -1669,12 +1898,8 @@ class Game {
   }
 
   // render
-  Render() {
-    // reset the canvas transform matrix (undo any transformations/rotations)
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const now = performance.now();
-    const view = this.catchCam ? this.catchCam.target : this.ship; // what the camera is on
-    // Background: gradient sky, sun, far clouds {
+  // Earth: gradient sky, sun, far clouds, the green ground, stars and the Earth.
+  renderEarthBackdrop(view, now) {
     renderSky(ctx, window.innerWidth, window.innerHeight, view.y);
     let scale;
     renderSun(ctx, window.innerWidth, window.innerHeight, view.y);
@@ -1741,6 +1966,30 @@ class Game {
       ctx.drawImage(Images.earth, earthX, earthY, earthW, earthW);
     }
     // }
+  }
+
+  Render() {
+    // reset the canvas transform matrix (undo any transformations/rotations)
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const now = performance.now();
+    const view = this.catchCam ? this.catchCam.target : this.ship; // what the camera is on
+    if (this.mission) {
+      // Moon/Mars: their own sky, ground and landing pad
+      renderMissionBackdrop(ctx, {
+        mission: this.mission,
+        Camera: this.Camera,
+        W: window.innerWidth,
+        H: window.innerHeight,
+        viewY: view.y,
+        now,
+        starField: this.starField,
+        hudBottom: this.hudBottom,
+        earthImg: Images.earth,
+      });
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    } else {
+      this.renderEarthBackdrop(view, now);
+    }
     // Ghost (drawn first so the player's own ship is on top) {
     this.renderGhost();
     // }
@@ -1753,12 +2002,20 @@ class Game {
     // Exhaust flames (additive, on top of the hulls), then smoke/debris/fire {
     [this.shipFull, this.shipTop, this.shipBottom].forEach((sh) => {
       const throttle = this.throttles.get(sh) || 0;
-      if (throttle > 0.03) drawExhaust(ctx, this.Camera, sh, throttle, airDensity(sh.y), now, this.plumeKind(sh), PAD_FLOOR_Y);
+      if (throttle > 0.03) drawExhaust(ctx, this.Camera, sh, throttle, this.airAt(sh.y), now, this.plumeKind(sh), this.mission ? MISSION_SURFACE_Y : PAD_FLOOR_Y);
     });
-    this.padFx.render(ctx, this.Camera, window.innerWidth, window.innerHeight);
+    if (!this.mission) this.padFx.render(ctx, this.Camera, window.innerWidth, window.innerHeight);
     this.fx.render(ctx, this.Camera, window.innerWidth, window.innerHeight);
-    // near clouds pass in front of the vehicle (speed cue)
-    this.clouds.render(ctx, this.Camera, window.innerWidth, window.innerHeight, this.ship.y, true);
+    if (this.mission) {
+      // Mars dust storm in front of the ship
+      renderMissionForeground(ctx, {
+        mission: this.mission, Camera: this.Camera, W: window.innerWidth, H: window.innerHeight, wind: this.missionWind, now,
+      });
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    } else {
+      // near clouds pass in front of the vehicle (speed cue)
+      this.clouds.render(ctx, this.Camera, window.innerWidth, window.innerHeight, this.ship.y, true);
+    }
     // }
     // UI {
     // Sizes come from the shorter screen side (see hudPx) so a portrait phone
@@ -1787,10 +2044,11 @@ class Game {
     ctx.textBaseline = 'alphabetic';
     let bigText = '';
     if (this.started) {
-      if (!this.launched) bigText = `Launch in T${((performance.now() - this.launchTime) / 1000).toFixed(2)}`;
+      if (!this.launched) bigText = `${this.mission ? 'Descent' : 'Launch'} in T${((performance.now() - this.launchTime) / 1000).toFixed(2)}`;
       else if (this.won) bigText = `Mission Success! ${this.formatTime(this.missionTime + this.penaltyMs)}`;
     } else {
-      bigText = inputMode === 'touch' ? 'Push the stick up to launch' : 'Press Space or ↑ to launch';
+      const go = this.mission ? `start the ${this.mission.short} descent` : 'launch';
+      bigText = inputMode === 'touch' ? `Push the stick up to ${go}` : `Press Space or ↑ to ${go}`;
     }
 
     // timer, best time and rank (top center) — always visible
@@ -1819,7 +2077,16 @@ class Game {
     let centerY = timerY + Math.round(smallPx * 1.35);
     ctx.font = font(smallPx);
     ctx.textAlign = 'center';
-    if (this.daily) {
+    if (this.mission) {
+      // Mission: its own local best and a label instead of the global rank line.
+      const mBest = missionBest(this.mission.id);
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fillText(`${this.mission.short} best ${mBest !== null ? this.formatTime(mBest) : '--:--.--'}`, timeCx, centerY);
+      centerY += Math.round(smallPx * 1.3);
+      ctx.font = font(smallPx, 'bold');
+      ctx.fillStyle = this.mission.id === 'mars' ? '#ffb38a' : '#d8dcff';
+      ctx.fillText(`${this.mission.name.toUpperCase()} · ${this.shipType.name}`, timeCx, centerY);
+    } else if (this.daily) {
       // Daily: its own local best and a label instead of the global rank line.
       const dBest = dailyBest(this.daily.day);
       ctx.fillStyle = 'rgba(255,255,255,0.85)';
@@ -1856,7 +2123,15 @@ class Game {
     // objective + telemetry (top left, two lines). On phones this sits under
     // the centre column so the two never overlap.
     const rot = ((Math.round(this.ship.rotation) % 360) + 360) % 360;
-    const telemetry = `ALT ${Math.abs(this.ship.y / 200).toFixed(1)} km · ROT ${rot}°`;
+    let telemetry = `ALT ${Math.abs(this.ship.y / 200).toFixed(1)} km · ROT ${rot}°`;
+    if (this.mission) {
+      const alt = Math.max(0, MISSION_SURFACE_Y - this.ship.y - this.halfLen(this.ship)) / 200;
+      telemetry = `ALT ${alt.toFixed(1)} km · ROT ${rot}°`;
+      if (this.mission.wind) {
+        const w = Math.round(this.missionWind / 10);
+        telemetry += ` · WIND ${w < 0 ? '←' : '→'} ${Math.abs(w)}`;
+      }
+    }
     const lineH = Math.round(bodyPx * 1.35);
     const blockTop = narrow ? centerY + Math.round(bodyPx * 0.9) : safeTop + Math.round(bodyPx * 0.6);
     const blockLines = this.objective.text ? [this.objective.text, telemetry] : [telemetry];
@@ -1918,7 +2193,7 @@ class Game {
     if (this.checkpointTextTimer > 0 && !this.crashHold) {
       const a = Math.min(this.checkpointTextTimer / 500, 1);
       const age = 3000 - this.checkpointTextTimer;
-      const banner = this.checkpointText === 'BOOSTER CAUGHT';
+      const banner = this.checkpointText === 'BOOSTER CAUGHT' || this.checkpointText.startsWith('TOUCHDOWN');
       const lines = [[this.checkpointText || 'Checkpoint saved!',
         font(banner ? hudPx(34, 28) : alertPx, 'bold'),
         banner ? `rgba(255, 215, 90, ${a})` : `rgba(0, 255, 136, ${a})`]];
@@ -2441,7 +2716,10 @@ function signedSeconds(ms) {
 
 // One line comparing the run with the player's previous best.
 function deltaLine(r) {
-  if (r.prevBest === null || r.prevBest === undefined) return { text: r.daily ? 'First daily landing today!' : 'First landing · new best!', best: true };
+  if (r.prevBest === null || r.prevBest === undefined) {
+    if (r.mission) return { text: `First ${r.mission.short} landing!`, best: true };
+    return { text: r.daily ? 'First daily landing today!' : 'First landing · new best!', best: true };
+  }
   if (r.isBest) return { text: `New best! ${signedSeconds(r.time - r.prevBest)}`, best: true };
   return { text: `${signedSeconds(r.time - r.prevBest)} vs best ${formatTime(r.prevBest)}`, best: false };
 }
@@ -2449,7 +2727,7 @@ function deltaLine(r) {
 // Rank + gap to the next place for the current tab, then the table.
 async function refreshWinBoard() {
   const r = winResult;
-  if (!r || r.daily) return;
+  if (!r || r.daily || r.mission) return;
   const board = await renderBoard('scoreboard-body', 'scoreboard-status', 5);
   if (!board || winResult !== r) return;
   const sum = rankSummary(board.rows, r.playerName, r.time);
@@ -2474,8 +2752,9 @@ function showWinScreen(r) {
   winResult = r;
   window._shareRank = null;
   $('wr-banner').style.display = 'none';
-  $('win-mode').textContent = r.daily ? `📅 Daily challenge · ${r.daily.name} (${r.daily.desc})` : 'Booster and ship caught!';
-  $('win-mode').classList.toggle('daily', Boolean(r.daily));
+  if (r.mission) $('win-mode').textContent = `${r.mission.icon} ${r.mission.name} · ${r.shipType.name}`;
+  else $('win-mode').textContent = r.daily ? `📅 Daily challenge · ${r.daily.name} (${r.daily.desc})` : 'Booster and ship caught!';
+  $('win-mode').classList.toggle('daily', Boolean(r.daily || r.mission));
   $('win-time').textContent = formatTime(r.time);
   const delta = deltaLine(r);
   $('win-delta').textContent = delta.text;
@@ -2486,13 +2765,13 @@ function showWinScreen(r) {
   medalEl.replaceChildren();
   const icon = document.createElement('span');
   icon.className = 'win-medal-icon';
-  icon.textContent = info.icon;
+  icon.textContent = r.mission ? r.mission.icon : info.icon;
   const label = document.createElement('span');
-  label.textContent = info.label;
-  label.style.color = info.colour;
+  label.textContent = r.mission ? 'Landed' : info.label;
+  label.style.color = r.mission ? '#ffffff' : info.colour;
   medalEl.append(icon, label);
   // Next medal up, and whether it still unlocks a livery.
-  const next = nextMedal(r.time);
+  const next = r.mission ? null : nextMedal(r.time);
   let nextText = '';
   if (next) {
     const livery = !r.daily && VARIANTS.some((v) => v.medal === next.medal && !isUnlocked(v));
@@ -2507,12 +2786,32 @@ function showWinScreen(r) {
   } else {
     liveryBtn.style.display = 'none';
   }
+  // New missions and ship types this landing unlocked
+  const gains = [
+    ...(r.newMissions || []).map((m) => `${m.icon} ${m.name}`),
+    ...(r.newShips || []).map((t) => `🚀 ${t.name} ship`),
+  ];
+  const unlockEl = $('win-unlock');
+  if (unlockEl) {
+    unlockEl.textContent = gains.length ? `Unlocked: ${gains.join(' · ')}` : '';
+    unlockEl.style.display = gains.length ? '' : 'none';
+  }
+  const missionBtn = $('win-mission-btn');
+  const nextM = nextMission(r.mission ? r.mission.id : 'earth');
+  if (missionBtn) {
+    missionBtn.style.display = nextM ? '' : 'none';
+    if (nextM) missionBtn.textContent = nextM.id === 'earth' ? '🌍 Back to Earth' : `${nextM.icon} Next: ${nextM.name}`;
+    missionBtn.dataset.mission = nextM ? nextM.id : '';
+  }
 
   updateWinNoAds();
 
   $('win-daily-btn').textContent = r.daily ? 'Normal run' : `📅 Daily: ${dailyFor().name}`;
-  $('win-board').style.display = r.daily ? 'none' : '';
-  if (r.daily) {
+  $('win-board').style.display = r.daily || r.mission ? 'none' : '';
+  if (r.mission) {
+    $('win-rank').textContent = `${r.mission.short} best ${formatTime(r.isBest ? r.time : r.prevBest)}`;
+    $('win-gap').textContent = 'Mission times stay on this device, not on the global board.';
+  } else if (r.daily) {
     $('win-rank').textContent = `Daily best ${formatTime(r.isBest ? r.time : r.prevBest)}`;
     $('win-gap').textContent = 'Daily runs stay on this device — not on the global board.';
   } else {
@@ -2592,9 +2891,31 @@ window.addEventListener('load', () => {
   const restoreBtn = document.getElementById('pause-restore-btn');
   const hangarBtn = document.getElementById('pause-hangar-btn');
   const dailyBtn = document.getElementById('pause-daily-btn');
+  const missionsBtn = document.getElementById('pause-missions-btn');
+  missionsBtn.addEventListener('click', () => {
+    pauseOverlay.style.display = 'none';
+    openMissionsMenu();
+  });
+  initMissionsMenu({
+    current: () => activeGame?.mission?.id || 'earth',
+    formatTime,
+    baseShip: () => sprite('shipTop') || Images.shipTop,
+    onPick: (id) => {
+      if (!activeGame) return;
+      if ((activeGame.mission?.id || 'earth') === id && !activeGame.daily) activeGame.restartRun('mission_menu');
+      else activeGame.setMission(id);
+    },
+    // a new ship mid-mission: restart that mission with it
+    onClose: (shipChanged) => {
+      if (shipChanged && activeGame?.mission) activeGame.restartRun('ship_change');
+      else openPauseMenu();
+    },
+  });
 
   // Daily challenge entry: names today's modifier and the local best.
   function updateDailyBtn() {
+    const m = activeGame?.mission;
+    missionsBtn.textContent = m ? `${m.icon} ${m.name} · change` : '🚀 Missions & ships';
     if (activeGame?.daily) {
       dailyBtn.textContent = 'Leave daily challenge';
       return;
@@ -2788,6 +3109,12 @@ window.addEventListener('load', () => {
   // Fly again: quick restart in the same mode (normal or daily).
   document.getElementById('close-scoreboard-btn').addEventListener('click', (e) => {
     leaveWinScreen(() => game.restartRun('play_again'), e.currentTarget);
+  });
+  // Next mission (Moon after Earth, Mars after the Moon, then back to Earth).
+  document.getElementById('win-mission-btn').addEventListener('click', (e) => {
+    const id = e.currentTarget.dataset.mission;
+    if (!id) return;
+    leaveWinScreen(() => game.setMission(id), e.currentTarget);
   });
   // Switch between the daily challenge and normal runs.
   document.getElementById('win-daily-btn').addEventListener('click', (e) => {

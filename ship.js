@@ -15,20 +15,30 @@ export function setPhysicsMods(m) {
   mods = { ...NO_MODS, ...(m || {}) };
 }
 
+// Sideways wind (px/s²), Mars only; 0 everywhere else. Set each frame by main.js.
+let windX = 0;
+export function setWind(w) {
+  windX = Number.isFinite(w) ? w : 0;
+}
+
+// Ship-type handling (see SHIP_TYPES in missions.js). Standard on Earth runs.
+export const STANDARD_HANDLING = { thrust: 1, turn: 1, windResist: 0 };
+
 export default class Ship extends GameObject {
   constructor(x, y, rotation, image, game) {
     super(x, y, rotation, image);
     this.gravity = true;
     this.game = game;
+    this.handling = STANDARD_HANDLING;
   }
 
   thrust(deltaTime) {
-    this.velocity.x += Math.cos(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * deltaTime;
-    this.velocity.y += Math.sin(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * deltaTime * (this.game.input.thrustAmplification || 1);
+    this.velocity.x += Math.cos(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * this.handling.thrust * deltaTime;
+    this.velocity.y += Math.sin(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * this.handling.thrust * deltaTime * (this.game.input.thrustAmplification || 1);
   }
 
   rotate(deltaTime) {
-    this.velocity.rotation += ROTATION_SPEED * deltaTime * (this.game.input.rotationAmplification || 1);
+    this.velocity.rotation += ROTATION_SPEED * this.handling.turn * deltaTime * (this.game.input.rotationAmplification || 1);
   }
 
   updateControl(deltaTime) {
@@ -51,15 +61,15 @@ export default class Ship extends GameObject {
         const target = this.game.input.joystickAngle;
         let diff = ((target - this.rotation + 540) % 360) - 180;
         // Lerp velocity.rotation toward a capped target speed
-        const JOYSTICK_MAX_ROT_SPEED = 150; // deg/s maximum
-        const JOYSTICK_ROT_INERTIA = 12;   // lower = more inertia
+        const JOYSTICK_MAX_ROT_SPEED = 150 * this.handling.turn; // deg/s maximum
+        const JOYSTICK_ROT_INERTIA = 12 * this.handling.turn; // lower = more inertia
         const targetRotVel = Math.sign(diff) * Math.min(Math.abs(diff), JOYSTICK_MAX_ROT_SPEED);
         this.velocity.rotation += (targetRotVel - this.velocity.rotation) * JOYSTICK_ROT_INERTIA * deltaTime;
         // Thrust in facing direction, scaled by angular alignment with joystick:
         // thrust only fires when within 20° of joystick direction
         if (Math.abs(diff) <= 20) {
-          this.velocity.x += Math.cos(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * deltaTime;
-          this.velocity.y += Math.sin(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * deltaTime;
+          this.velocity.x += Math.cos(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * this.handling.thrust * deltaTime;
+          this.velocity.y += Math.sin(this.rotation * PI_ON_180) * THRUST_SPEED * mods.thrust * this.handling.thrust * deltaTime;
         }
       } else if (!this.game.input.KeyA && !this.game.input.ArrowLeft && !this.game.input.KeyD && !this.game.input.ArrowRight) {
         this.velocity.rotation = 0;
@@ -74,8 +84,11 @@ export default class Ship extends GameObject {
         // self-destruct: resumes like a crash but doesn't count as a death
         this.game.onCrash(this, { selfDestruct: true });
       }
-      // if the ship hits the ground
-      if (this.y > this.game.groundLevel + 50) {
+      // if the ship hits the ground (Moon/Mars: the hull touches the surface)
+      const hitGround = this.game.mission
+        ? this.game.missionHitsGround(this)
+        : this.y > this.game.groundLevel + 50;
+      if (hitGround) {
         this.game.explosion(this);
         this.removeEventListener('update');
         this.game.scene.remove(this);
@@ -105,6 +118,9 @@ export default class Ship extends GameObject {
     }
     this.velocity.x -= this.velocity.x * 0.99 * mods.drag * deltaTime;
     this.velocity.y -= this.velocity.y * 0.99 * mods.drag * deltaTime;
+    if (this.gravity && windX) {
+      this.velocity.x += windX * (1 - (this.handling.windResist || 0)) * deltaTime;
+    }
     if (this.gravity) {
       this.velocity.y += (GRAVITY_STRENGTH * mods.gravity
         * Math.abs((Math.max(this.y, SPACE) - SPACE) / Math.abs(SPACE)))
@@ -119,6 +135,24 @@ export default class Ship extends GameObject {
     this.rotation += (270 - this.rotation) * deltaTime;
     // move towards x = 0
     this.x += -this.x * deltaTime;
+  }
+
+  // Settle onto a pad at (tx, ty), upright (Moon/Mars landings). Returns true
+  // once in place.
+  landAt(tx, ty, deltaTime) {
+    this.velocity.x = this.velocity.y = this.velocity.rotation = 0;
+    this.gravity = false;
+    const k = Math.min(1, deltaTime * 4);
+    this.rotation += (270 - this.rotation) * k;
+    this.x += (tx - this.x) * k;
+    this.y += (ty - this.y) * k;
+    if (Math.abs(tx - this.x) < 1.5 && Math.abs(ty - this.y) < 1.5 && Math.abs(270 - this.rotation) < 1.5) {
+      this.x = tx;
+      this.y = ty;
+      this.rotation = 270;
+      return true;
+    }
+    return false;
   }
 
   landBottom(deltaTime) {

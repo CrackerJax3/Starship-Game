@@ -441,6 +441,7 @@
 		}
 		#overlay-pause .pause-menu-buttons .btn { min-height: 40px; padding: 8px 8px; font-size: 0.95em; }
 		#overlay-pause .pause-menu-buttons .btn-daily,
+		#overlay-pause .pause-menu-buttons .btn-missions,
 		#overlay-pause #pause-restore-btn,
 		#overlay-pause #pause-resume-btn { grid-column: 1 / -1; }
 		#overlay-pause .disclaimer { flex: 0 0 auto; font-size: 0.7em; }
@@ -534,6 +535,48 @@
 		.report-flag:active { background: rgba(255, 120, 120, 0.15); }
 		.report-flag.reported { color: rgba(255, 255, 255, 0.25); cursor: default; }
 		.btn-daily { border-color: rgba(127, 227, 255, 0.55); color: #bff1ff; }
+		.btn-missions { border-color: rgba(255, 170, 110, 0.6); color: #ffd9bf; }
+		.win-mission { width: 100%; margin: 8px 0 !important; }
+		.win-unlock { color: #ffd27a; font-weight: 700; margin: 6px 0 0 !important; }
+		/* Missions overlay */
+		#overlay-missions { z-index: 16; }
+		#overlay-missions .overlay-box { padding: 20px 16px; max-height: 92vh; max-height: calc(100% - 8px); overflow-y: auto; width: min(440px, 94vw); }
+		#overlay-missions .overlay-box * { touch-action: pan-y; }
+		#overlay-missions h2 { margin-bottom: 10px; }
+		.missions-sub { margin: 14px 0 8px; font-size: 1em; letter-spacing: 1px; color: rgba(255, 255, 255, 0.75); }
+		#missions-list { display: flex; flex-direction: column; gap: 8px; }
+		.mission-card {
+			display: flex; align-items: center; gap: 10px; padding: 10px 12px; text-align: left;
+			background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.15);
+			border-radius: 10px; color: #fff; font-family: var(--font-ui); cursor: pointer;
+		}
+		.mission-card.current { border-color: #ffd700; background: rgba(255, 215, 0, 0.08); }
+		.mission-card.locked { opacity: 0.55; cursor: default; }
+		.mission-moon:not(.locked) { background: linear-gradient(90deg, rgba(180, 185, 200, 0.16), rgba(255, 255, 255, 0.03)); }
+		.mission-mars:not(.locked) { background: linear-gradient(90deg, rgba(210, 100, 50, 0.22), rgba(255, 255, 255, 0.03)); }
+		.mission-icon { font-size: 1.7em; flex: 0 0 auto; }
+		.mission-body { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+		.mission-name { font-weight: 700; font-size: 1.05em; }
+		.mission-desc { font-size: 0.82em; color: rgba(255, 255, 255, 0.7); }
+		.mission-status { font-size: 0.8em; color: #ffd27a; flex: 0 0 auto; text-align: right; }
+		#ships-list { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+		.ship-card {
+			display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 4px 8px;
+			background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.15);
+			border-radius: 10px; color: #fff; font-family: var(--font-ui); cursor: pointer;
+		}
+		.ship-card.selected { border-color: #ffd700; background: rgba(255, 215, 0, 0.08); }
+		.ship-card.locked { cursor: default; }
+		.ship-thumb { width: 100%; height: 84px; }
+		.ship-name { font-size: 0.85em; font-weight: 700; }
+		.ship-stats { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 0 6px; }
+		.ship-stat { display: flex; align-items: center; gap: 4px; font-size: 0.68em; color: rgba(255, 255, 255, 0.65); }
+		.ship-stat > span:first-child { width: 44px; text-align: left; }
+		.ship-stat-bar { flex: 1; height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+		.ship-stat-bar > span { display: block; height: 100%; background: #7fe3ff; }
+		#ship-desc { margin: 8px 0 2px !important; font-size: 0.9em; }
+		#ship-note { margin: 0 0 12px !important; font-size: 0.75em; color: rgba(255, 255, 255, 0.55); }
+		#missions-close-btn { width: 100%; margin: 0; }
 
 		/* Win screen: everything above the fold on a 360x800 phone */
 		#overlay-scoreboard .win-box { padding: 18px 18px 16px; }
@@ -759,6 +802,7 @@
 			</div>
 			<div class="pause-menu-buttons">
 				<button class="btn" id="pause-restart-btn">Restart</button>
+				<button class="btn btn-missions" id="pause-missions-btn">🚀 Missions &amp; ships</button>
 				<button class="btn btn-daily" id="pause-daily-btn">📅 Daily challenge</button>
 				<button class="btn" id="pause-username-btn">Callsign</button>
 				<button class="btn" id="pause-share-btn">Share</button>
@@ -769,6 +813,19 @@
 				<button class="btn btn-primary" id="pause-resume-btn">Continue</button>
 			</div>
 			<p class="disclaimer" style="margin:10px 0 0 !important">Unofficial fan game. Not affiliated with SpaceX.</p>
+		</div>
+	</div>
+
+	<!-- Missions overlay: Earth / Moon / Mars and the ship type (missionsmenu.js) -->
+	<div id="overlay-missions" class="overlay" style="display:none">
+		<div class="overlay-box">
+			<h2>Missions</h2>
+			<div id="missions-list"></div>
+			<h3 class="missions-sub">Ship</h3>
+			<div id="ships-list"></div>
+			<p id="ship-desc"></p>
+			<p id="ship-note"></p>
+			<button class="btn" id="missions-close-btn">Back</button>
 		</div>
 	</div>
 
@@ -849,6 +906,7 @@
 			<p id="win-gap" class="win-sub"></p>
 			<p id="win-next" class="win-sub"></p>
 			<button class="btn win-livery" id="win-livery-btn" style="display:none"></button>
+			<p id="win-unlock" class="win-unlock" style="display:none"></p>
 			<div class="win-store">
 				<button class="btn win-shop" id="win-shop-btn" style="display:none">Hangar</button>
 				<button class="btn win-noads" id="win-noads-btn" style="display:none">Remove ads</button>
@@ -872,6 +930,7 @@
 				</div>
 			</div>
 			<button class="btn btn-primary btn-fly" id="close-scoreboard-btn">Fly again</button>
+			<button class="btn btn-missions win-mission" id="win-mission-btn" style="display:none"></button>
 			<div class="scoreboard-buttons">
 				<button class="btn" id="scoreboard-share-btn">Share</button>
 				<button class="btn btn-daily" id="win-daily-btn">📅 Daily</button>
