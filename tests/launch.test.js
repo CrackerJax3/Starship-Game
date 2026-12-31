@@ -149,3 +149,11 @@ test('after a crash restart a fresh press launches again', () => {
   });
   assert.equal(launches, 2);
 });
+
+test('stick pushed up starts the countdown', async () => {
+  const { thrustHeld: held, clearHeldInput: clear } = await import('../launch.js');
+  assert.equal(held({ StickUp: true }), true);
+  const input = { StickUp: true };
+  clear(input);
+  assert.equal(input.StickUp, false);
+});

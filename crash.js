@@ -19,19 +19,21 @@ export function crashReason(state) {
   } = state || {};
   if (selfDestruct) return 'Self-destruct';
   const tilt = Math.round(tiltOff(ship.rotation || 0));
-  if (phase === 'landing pad' && target) {
+  const zone = phase === 'landing zone';
+  if ((phase === 'landing pad' || zone) && target) {
     const dx = Math.abs((ship.x || 0) - target.x);
     const missRatio = dx / CAPTURE_HALF_PX;
     const tiltRatio = tilt / CAPTURE_MAX_TILT;
     if (missRatio >= 1 && missRatio >= tiltRatio) {
-      return `Missed the tower by ${(dx / PX_PER_KM).toFixed(1)} km`;
+      return `Missed the ${zone ? 'landing zone' : 'tower'} by ${(dx / PX_PER_KM).toFixed(1)} km`;
     }
     if (tiltRatio >= 1) return `Too tilted: ${tilt}° off`;
-    return 'Came in too fast to catch';
+    return zone ? 'Came in too fast to land' : 'Came in too fast to catch';
   }
-  if (phase === 'space' || phase === 'correct position') {
+  if (phase === 'space' || phase === 'correct position' || phase === 'lunar orbit') {
     if (tilt >= CAPTURE_MAX_TILT) return `Tipped over on ascent: ${tilt}° off`;
     return 'Fell back – hold thrust to climb';
   }
+  if (phase === 'outpost') return 'Hit the ground – fly low, not into it';
   return 'Hit the ground';
 }

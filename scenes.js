@@ -60,7 +60,8 @@ export default class Scene {
   render(ctx, Camera) {
     this.dispatchEvent('render', ctx, Camera);
     for (let i = 0; i < this.#objects.length; i += 1) {
-      this.#objects[i].render(ctx, Camera);
+      // `offstage`: Earth's pad, tower and plants during Moon/Mars missions
+      if (!this.#objects[i].offstage) this.#objects[i].render(ctx, Camera);
     }
   }
 }
