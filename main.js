@@ -762,6 +762,17 @@ class Game {
     this.loadLeaderboard();
   }
 
+  // Start menu backdrop: the launch site (or a mission's ship) centred
+  // between the title and the menu sheet.
+  frameForMenu() {
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const focus = this.mission ? { x: this.ship.x, y: this.ship.y } : { x: 0, y: 0 };
+    this.catchCam = null;
+    this.Camera.x = W / 2 - focus.x;
+    this.Camera.y = H * 0.4 - focus.y;
+  }
+
   // Air density for plumes and smoke: Earth's by altitude, a mission's own.
   airAt(y) {
     return this.mission ? this.mission.air : airDensity(y);
@@ -926,7 +937,7 @@ class Game {
     this.splitText = '';
     track(m ? 'mission_start' : 'mission_leave', m ? { mission: m.id, ship: selectedShipType().id } : {});
     this.restartRun(m ? `mission_${m.id}` : 'leave_mission');
-    if (m) showToast(`${m.icon} ${m.name} · ${selectedShipType().name} · local best only`, 3500);
+    if (m) showToast(`${m.name} · ${selectedShipType().name} · local best only`, 3500);
   }
 
   resetToCheckpoint(noPenalty = false) {
@@ -2501,7 +2512,7 @@ async function shareGame() {
 function showToast(msg, ms = 2500) {
   const t = document.createElement('div');
   t.textContent = msg;
-  t.style.cssText = 'position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.75);color:#fff;padding:10px 20px;border-radius:20px;font-family:var(--font-ui);font-size:16px;z-index:99;pointer-events:none;max-width:80%;text-align:center';
+  t.className = 'game-toast';
   document.body.appendChild(t);
   setTimeout(() => t.remove(), ms);
 }
@@ -2907,8 +2918,8 @@ function showWinScreen(r) {
   winResult = r;
   window._shareRank = null;
   $('wr-banner').style.display = 'none';
-  if (r.mission) $('win-mode').textContent = `${r.mission.icon} ${r.mission.name} · ${r.shipType.name}`;
-  else $('win-mode').textContent = r.daily ? `📅 Daily challenge · ${r.daily.name} (${r.daily.desc})` : 'Booster and ship caught!';
+  if (r.mission) $('win-mode').textContent = `${r.mission.name} · ${r.shipType.name}`;
+  else $('win-mode').textContent = r.daily ? `Daily challenge · ${r.daily.name} (${r.daily.desc})` : 'Booster and ship caught';
   $('win-mode').classList.toggle('daily', Boolean(r.daily || r.mission));
   $('win-time').textContent = formatTime(r.time);
   const delta = deltaLine(r);
@@ -2920,7 +2931,7 @@ function showWinScreen(r) {
   medalEl.replaceChildren();
   const icon = document.createElement('span');
   icon.className = 'win-medal-icon';
-  icon.textContent = r.mission ? r.mission.icon : info.icon;
+  icon.textContent = r.mission ? '' : info.icon;
   const label = document.createElement('span');
   label.textContent = r.mission ? 'Landed' : info.label;
   label.style.color = r.mission ? '#ffffff' : info.colour;
@@ -2936,15 +2947,15 @@ function showWinScreen(r) {
 
   const liveryBtn = $('win-livery-btn');
   if (r.unlocked.length) {
-    liveryBtn.textContent = `🎨 New livery unlocked: ${r.unlocked.map((v) => v.name).join(', ')} — equip in Hangar`;
+    liveryBtn.textContent = `New livery unlocked: ${r.unlocked.map((v) => v.name).join(', ')} · equip in Hangar`;
     liveryBtn.style.display = '';
   } else {
     liveryBtn.style.display = 'none';
   }
   // New missions and ship types this landing unlocked
   const gains = [
-    ...(r.newMissions || []).map((m) => `${m.icon} ${m.name}`),
-    ...(r.newShips || []).map((t) => `🚀 ${t.name} ship`),
+    ...(r.newMissions || []).map((m) => m.name),
+    ...(r.newShips || []).map((t) => `${t.name} ship`),
   ];
   const unlockEl = $('win-unlock');
   if (unlockEl) {
@@ -2955,13 +2966,13 @@ function showWinScreen(r) {
   const nextM = nextMission(r.mission ? r.mission.id : 'earth');
   if (missionBtn) {
     missionBtn.style.display = nextM ? '' : 'none';
-    if (nextM) missionBtn.textContent = nextM.id === 'earth' ? '🌍 Back to Earth' : `${nextM.icon} Next: ${nextM.name}`;
+    if (nextM) missionBtn.textContent = nextM.id === 'earth' ? 'Back to Earth' : `Next: ${nextM.name}`;
     missionBtn.dataset.mission = nextM ? nextM.id : '';
   }
 
   updateWinNoAds();
 
-  $('win-daily-btn').textContent = r.daily ? 'Normal run' : `📅 Daily: ${dailyFor().name}`;
+  $('win-daily-btn').textContent = r.daily ? 'Normal run' : 'Daily';
   $('win-board').style.display = r.daily || r.mission ? 'none' : '';
   if (r.mission) {
     $('win-rank').textContent = `${r.mission.short} best ${formatTime(r.isBest ? r.time : r.prevBest)}`;
@@ -3134,14 +3145,14 @@ window.addEventListener('load', () => {
   // Daily challenge entry: names today's modifier and the local best.
   function updateDailyBtn() {
     const m = activeGame?.mission;
-    missionsBtn.textContent = m ? `${m.icon} ${m.name} · change` : '🚀 Missions & ships';
+    missionsBtn.textContent = m ? `${m.name} · change` : 'Missions & ships';
     if (activeGame?.daily) {
       dailyBtn.textContent = 'Leave daily challenge';
       return;
     }
     const d = dailyFor();
     const best = dailyBest(d.day);
-    dailyBtn.textContent = `📅 Daily challenge: ${d.name}${best !== null ? ` · ✓ ${formatTime(best)}` : ''}`;
+    dailyBtn.textContent = `Daily challenge: ${d.name}${best !== null ? ` · ${formatTime(best)}` : ''}`;
   }
   dailyBtn.addEventListener('click', () => {
     if (!activeGame) return;
@@ -3187,6 +3198,9 @@ window.addEventListener('load', () => {
   });
 
   resumeBtn.addEventListener('click', () => {
+    pauseOverlay.style.display = 'none';
+  });
+  document.getElementById('pause-close-x').addEventListener('click', () => {
     pauseOverlay.style.display = 'none';
   });
 
@@ -3473,6 +3487,10 @@ window.addEventListener('load', () => {
     if (appActive && !adPlaying) {
       if (overlayVisible()) {
         stopThrust(); // a menu opened mid-burn: the loop below stops, so end the engine sound here
+        // The world is paused behind menus, but the start menu frames the
+        // launch site (the camera would otherwise stay wherever it was, at
+        // first load the top-left corner, so the pad sat off to the side).
+        if (startMenuOpen()) game.frameForMenu();
       } else {
         // update (pass in `deltaTime`: the time in seconds since the last frame, restricted by an upper bound of 100ms)
         game.Update(Math.min(currentFrame - previousFrame, MAX_FRAME) / 1000);
