@@ -3010,7 +3010,10 @@ let nameReturnToStart = false; // the callsign screen goes back to the start men
 
 function startMenuOpen() {
   const el = document.getElementById('overlay-start');
-  return Boolean(el && el.style.display !== 'none');
+  if (el && el.style.display !== 'none') return true;
+  // The callsign screen on its way to the start menu shows the same backdrop.
+  const nm = document.getElementById('overlay-name');
+  return Boolean(nameReturnToStart && nm && nm.style.display !== 'none');
 }
 
 function refreshStartMenu() {
@@ -3067,10 +3070,17 @@ window.addEventListener('load', () => {
     nameError.textContent = msg;
     nameError.style.display = msg ? 'block' : 'none';
   };
-  nameInput.addEventListener('input', () => showNameError(''));
+  // Continue stays off until there is a callsign: no silent "Pilot" default.
+  const syncPlay = () => { playBtn.disabled = !nameInput.value.trim(); };
+  nameInput.addEventListener('input', () => { showNameError(''); syncPlay(); });
 
   function confirmName() {
-    const name = nameInput.value.trim() || 'Pilot';
+    const name = nameInput.value.trim();
+    if (!name) {
+      showNameError('Pick a callsign to continue.');
+      nameInput.focus();
+      return;
+    }
     const verdict = checkCallsign(name);
     if (!verdict.ok) {
       track('name_rejected', { reason: verdict.reason });
@@ -3093,17 +3103,23 @@ window.addEventListener('load', () => {
 
   // Play Again wired up in the game load listener below
 
+  // Every open starts on the callsign screen, then the start menu. A
+  // returning player finds their callsign filled in (one tap on Continue);
+  // a new player gets an empty, focused field.
   const saved = localStorage.getItem('starshipPlayerName');
+  const prompt = document.getElementById('name-prompt');
+  nameReturnToStart = true;
   if (saved && checkCallsign(saved).ok) {
-    nameOverlay.style.display = 'none';
-    showStartMenu();
+    nameInput.value = saved;
+    if (prompt) prompt.textContent = 'Welcome back. Keep your callsign or change it.';
   } else {
-    nameReturnToStart = true; // callsign first, then the start menu
-    // First visit, or a callsign saved before moderation that is no longer allowed.
+    nameInput.value = '';
+    // A callsign saved before moderation that is no longer allowed.
     if (saved) showNameError('Your callsign isn\'t allowed any more. Please pick a new one.');
-    nameOverlay.style.display = 'flex';
     nameInput.focus();
   }
+  syncPlay();
+  nameOverlay.style.display = 'flex';
 });
 
 // --- Burger / pause menu setup ---
@@ -3211,6 +3227,7 @@ window.addEventListener('load', () => {
     pauseOverlay.style.display = 'none';
     const nameInput = document.getElementById('player-name-input');
     nameInput.value = localStorage.getItem('starshipPlayerName') || '';
+    nameInput.dispatchEvent(new Event('input'));
     const nameError = document.getElementById('name-error');
     nameError.textContent = '';
     nameError.style.display = 'none';
@@ -3397,6 +3414,7 @@ window.addEventListener('load', () => {
     nameReturnToStart = true;
     const nameInput = document.getElementById('player-name-input');
     nameInput.value = localStorage.getItem('starshipPlayerName') || '';
+    nameInput.dispatchEvent(new Event('input'));
     document.getElementById('name-error').style.display = 'none';
     document.getElementById('overlay-name').style.display = 'flex';
     nameInput.focus();

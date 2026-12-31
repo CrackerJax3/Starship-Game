@@ -39,7 +39,6 @@
 	<!-- In the Capacitor app: tag <html> so web-only links (Play store) are hidden
 	     before first paint. main.js sets the same class as a fallback. -->
 	<script>try { if (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) document.documentElement.classList.add('native'); } catch (e) { /* web */ }</script>
-	<script>try { if (localStorage.getItem('starshipPlayerName')) document.documentElement.classList.add('has-callsign'); } catch (e) { /* no storage */ }</script>
 	<script type="application/ld+json">
 	{
 		"@context": "https://schema.org",
@@ -447,8 +446,6 @@
 		#overlay-pause .disclaimer { flex: 0 0 auto; font-size: 0.7em; }
 		/* Start screen: one-line intro + small links row. The box may scroll on
 		   short screens (soft keyboard open) so Play is never cut off. */
-		/* A returning player skips the callsign screen; hidden before first paint so it doesn't flash. */
-		html.has-callsign #overlay-name { display: none; }
 		#overlay-name .overlay-box {
 			max-height: 96vh;
 			max-height: 96dvh;
@@ -1107,7 +1104,7 @@
 			<h1 class="start-title name-logo"><span class="start-title-main">Starship</span> <span class="start-title-sub">Launch Game 2</span></h1>
 			<p class="disclaimer">Unofficial fan game. Not affiliated with SpaceX.</p>
 			<p class="game-intro">Launch Starship to orbit, deploy Starlink, catch the booster and land the ship. Race the clock on the global leaderboard.</p>
-			<p>Enter your callsign to appear on the global leaderboard.</p>
+			<p id="name-prompt">Pick a callsign. It's your name on the global leaderboard.</p>
 			<input type="text" id="player-name-input" maxlength="20" placeholder="Your callsign..." autocomplete="off" aria-label="Callsign" />
 			<p id="name-error" role="alert" style="display:none;color:#ff8a80;margin:-8px 0 12px;font-size:0.9em;"></p>
 			<button class="btn btn-primary" id="play-btn">Continue</button>
