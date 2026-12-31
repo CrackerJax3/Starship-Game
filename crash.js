@@ -34,5 +34,6 @@ export function crashReason(state) {
     if (tilt >= CAPTURE_MAX_TILT) return `Tipped over on ascent: ${tilt}° off`;
     return 'Fell back – hold thrust to climb';
   }
+  if (phase === 'outpost') return 'Hit the ground – fly low, not into it';
   return 'Hit the ground';
 }

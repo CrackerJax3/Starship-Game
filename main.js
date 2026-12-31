@@ -3,9 +3,11 @@ import GameObject from './gameobject.js';
 import Ship, { setPhysicsMods, setWind, STANDARD_HANDLING } from './ship.js';
 import {
   missionById, selectedShipType, recordCleared, recordMissionTime, missionBest, nextMission,
-  windAt, hullExtent, MISSION_SURFACE_Y,
+  windAt, hullExtent, MISSION_SURFACE_Y, dockPoint, canDock, stepDock, dropZoneFor, crateResult,
 } from './missions.js';
-import { renderMissionBackdrop, renderMissionForeground, shipTypeSprite } from './missionscene.js';
+import {
+  renderMissionBackdrop, renderMissionForeground, renderMissionObjects, shipTypeSprite,
+} from './missionscene.js';
 import { initMissionsMenu, openMissionsMenu } from './missionsmenu.js';
 import {
   submitScore, getTopScores, submitGhost, fetchGhost, getBoard, withFlights,
@@ -596,7 +598,13 @@ class Game {
     // global board.
     this.mission = null;
     this.shipType = null; // ship type flown in the current mission
-    this.missionLanded = false; // touched down (checkpoint) in this mission run
+    this.missionLanded = false; // touched down on the pad in this mission run
+    this.missionPhase = null; // 'refuel' | 'drop' | 'land'
+    this.missionCheckpoint = null; // { x, y } where a crash after the activity resumes
+    this.tanker = null; // Moon: { x, y, vx }
+    this.dockProgress = 0; // Moon: fuel transfer 0..1
+    this.zones = []; // Mars: [{ x, state: 'pending'|'falling'|'delivered'|'missed' }]
+    this.crates = []; // Mars: falling supply crates
     this.missionWind = 0; // current Mars gust, px/s²
     // object to store info on the current objective
     this.objective = {
@@ -730,6 +738,12 @@ class Game {
     this.ship.addEventListener('update', this.ship.updateControl);
     this.scene.add(this.ship);
     this.missionLanded = false;
+    this.missionPhase = null;
+    this.missionCheckpoint = null;
+    this.tanker = null;
+    this.dockProgress = 0;
+    this.zones = [];
+    this.crates = [];
     this.missionWind = 0;
     setWind(0);
     this.shipTop.handling = STANDARD_HANDLING;
@@ -767,7 +781,24 @@ class Game {
     this.objective.controlShip = sh;
     sh.addEventListener('update', sh.updateControl);
     this.scene.add(sh);
-    this.setLandingObjective();
+    if (m.activity === 'refuel') {
+      this.missionPhase = 'refuel';
+      this.tanker = { ...m.tanker };
+      sh.gravity = false; // in orbit with the tanker: free fall, no pull
+      this.objective.name = m.activityName;
+      this.objective.text = m.activityText;
+      this.objective.type = 'location';
+      const p = dockPoint(m, this.tanker);
+      this.objective.x = p.x;
+      this.objective.y = p.y;
+    } else if (m.activity === 'drop') {
+      this.missionPhase = 'drop';
+      this.zones = m.zones.map((x) => ({ x, state: 'pending' }));
+      this.updateDropObjective();
+    } else {
+      this.missionPhase = 'land';
+      this.setLandingObjective();
+    }
     // start the camera on the ship, not on the Earth pad
     this.Camera.x = window.innerWidth / 2 - sh.x;
     this.Camera.y = window.innerHeight / 2 - sh.y;
@@ -802,51 +833,70 @@ class Game {
   onMissionTouchdown() {
     const m = this.mission;
     this.missionLanded = true;
-    this.checkpointTime = this.missionTime;
     this.fx.dustPuff(this.ship.x, MISSION_SURFACE_Y - 4, 12);
     this.fx.addShake(5);
     vibrate([200, 100, 400]);
     track('checkpoint', { stage: `${m.id}_touchdown`, mission_ms: Math.round(this.missionTime) });
-    if (!m.ascent) {
-      this.won = true;
-      return;
-    }
     this.checkpointText = m.touchdown;
-    this.checkpointSub = 'Checkpoint saved';
+    this.checkpointSub = '';
+    this.splitText = '';
     this.checkpointTextTimer = 3000;
-    const token = this.deployToken;
-    setTimeout(() => {
-      if (token !== this.deployToken || this.mission !== m) return; // restarted meanwhile
-      this.startMissionAscent();
-    }, 1600);
+    this.won = true;
   }
 
-  // Moon: lift off again and reach the orbit point. Gravity stays off until
-  // the first thrust so the ship doesn't drop through the pad.
-  startMissionAscent() {
+  // The activity is done: save a checkpoint and head for the landing pad.
+  finishMissionActivity(title, sub) {
     const m = this.mission;
+    this.missionPhase = 'land';
+    // resume high enough to have time to line up (drops happen near the ground)
+    this.missionCheckpoint = { x: this.ship.x, y: Math.min(this.ship.y, MISSION_SURFACE_Y - 2600), phase: 'land' };
+    this.checkpointTime = this.missionTime;
+    this.shipTop.gravity = true;
+    this.setLandingObjective();
+    this.checkpointText = title;
+    this.checkpointSub = sub;
+    this.splitText = '';
+    this.checkpointTextTimer = 3000;
+    vibrate([50, 30, 50, 30, 150]);
+    track('checkpoint', { stage: `${m.id}_${m.activity}`, mission_ms: Math.round(this.missionTime) });
+  }
+
+  // Mars: point at the nearest outpost still waiting for a crate.
+  updateDropObjective() {
+    const m = this.mission;
+    const left = this.zones.filter((z) => z.state === 'pending');
+    const done = this.zones.filter((z) => z.state === 'delivered').length;
+    this.objective.name = m.activityName;
+    this.objective.text = `Drop supplies on the outposts (${done}/${this.zones.length})`;
+    this.objective.type = left.length ? 'location' : 'interact';
+    if (left.length) {
+      const near = left.reduce((a, b) => (Math.abs(b.x - this.ship.x) < Math.abs(a.x - this.ship.x) ? b : a));
+      this.objective.x = near.x;
+      this.objective.y = MISSION_SURFACE_Y - this.halfLen(this.ship) - m.dropAlt * 0.5;
+    }
+  }
+
+  // Crash after a checkpoint (a crate dropped, or the activity done): resume there (+1s).
+  resetToMissionCheckpoint(noPenalty = false) {
     const sh = this.shipTop;
+    const cp = this.missionCheckpoint;
+    this.scene.remove(sh);
     sh.removeEventListener('update');
-    sh.gravity = false;
+    sh.x = cp.x;
+    sh.y = cp.y;
+    sh.rotation = 270;
     sh.velocity.x = sh.velocity.y = sh.velocity.rotation = 0;
+    sh.gravity = true;
+    this.scene.add(sh);
     this.ship = sh;
     this.objective.controlShip = sh;
     sh.addEventListener('update', sh.updateControl);
-    this.objective.name = m.ascentName;
-    this.objective.text = m.ascentText;
-    this.objective.type = 'location';
-    this.objective.x = m.padX + m.ascent.dx;
-    this.objective.y = m.ascent.y;
-  }
-
-  // Crash after touchdown: back on the pad, ready to lift off (+1s).
-  resetToMissionPad(noPenalty = false) {
-    this.scene.remove(this.shipTop);
-    this.shipTop.x = this.mission.padX;
-    this.shipTop.y = MISSION_SURFACE_Y - this.halfLen(this.shipTop);
-    this.shipTop.rotation = 270;
-    this.scene.add(this.shipTop);
-    this.startMissionAscent();
+    this.missionPhase = cp.phase || 'land';
+    // a crate still in the air is dropped again on the next pass
+    this.crates = [];
+    this.zones.forEach((z) => { if (z.state === 'falling') z.state = 'pending'; });
+    if (this.missionPhase === 'drop') this.updateDropObjective();
+    else this.setLandingObjective();
     this.won = false;
     this.descentAlerts = { 40: false, 30: false, 20: false };
     this.invertPromptTimer = 0;
@@ -975,7 +1025,7 @@ class Game {
       reason,
       selfDestruct,
       inLanding: this.objective.name === 'landing pad' || this.objective.name === 'landing zone',
-      hasCheckpoint: this.checkpointBoosterLanded || this.checkpointInSpace || this.missionLanded,
+      hasCheckpoint: this.checkpointBoosterLanded || this.checkpointInSpace || Boolean(this.mission && this.missionCheckpoint),
     };
   }
 
@@ -1031,13 +1081,13 @@ class Game {
   // Automatically consumes a penalty waiver if the player has one.
   // Returns { resumed: whether a checkpoint was used, penalty: whether +1s was added }.
   doReset(noPenalty = false) {
-    if (this.mission && this.missionLanded) {
+    if (this.mission && this.missionCheckpoint) {
       let waivedM = noPenalty;
       if (!waivedM && this.penaltyWaivers > 0) {
         this.penaltyWaivers -= 1;
         waivedM = true;
       }
-      this.resetToMissionPad(waivedM);
+      this.resetToMissionCheckpoint(waivedM);
       return { resumed: true, penalty: !waivedM };
     }
     if (!this.checkpointBoosterLanded && !this.checkpointInSpace) {
@@ -1448,11 +1498,6 @@ class Game {
       this.updateTutorial(deltaTime, engineFiring);
       this.engineFiring = engineFiring;
       this.updateExhaust(deltaTime, engineFiring);
-      // Moon ascent: gravity comes back with the first thrust off the pad
-      if (this.mission && this.missionLanded && !this.shipTop.gravity && engineFiring
-        && this.objective.controlShip === this.shipTop) {
-        this.shipTop.gravity = true;
-      }
       // update mission timer
       if (this.launched && !this.won) {
         this.missionTime = performance.now() - this.missionStartTime;
@@ -1496,14 +1541,51 @@ class Game {
     this.updateCamera(deltaTime);
   }
 
-  // Moon/Mars objectives: land on the pad, then (Moon) climb to the orbit point.
-  updateMission() {
+  // Moon/Mars objectives: the activity (refuel / supply drop), then land.
+  updateMission(deltaTime) {
     const m = this.mission;
     // Mars wind (only while flying)
     this.missionWind = this.launched ? windAt(m, this.missionTime / 1000) : 0;
     setWind(this.missionWind);
     const sh = this.ship;
-    if (this.objective.name === m.zoneName && this.objective.controlShip === sh) {
+    const dt = this.launched ? deltaTime : 0;
+    if (this.tanker) this.tanker.x += this.tanker.vx * dt; // keeps cruising after the refuel
+    if (this.missionPhase === 'refuel') {
+      const t = this.tanker;
+      const p = dockPoint(m, t);
+      this.objective.x = p.x;
+      this.objective.y = p.y;
+      const flying = this.objective.controlShip === sh;
+      const dock = canDock(m, t, {
+        x: sh.x, y: sh.y, vx: sh.velocity.x, vy: sh.velocity.y,
+      });
+      this.docked = flying && dock.ok;
+      this.dockProgress = stepDock(this.dockProgress, this.docked, dt, m);
+      if (this.docked && Math.random() < dt * 8) vibrate([15]);
+      if (this.dockProgress >= 1) this.finishMissionActivity('REFUELED', 'Checkpoint saved · now deliver it');
+    } else if (this.missionPhase === 'drop') {
+      this.updateCrates(dt);
+      if (this.objective.controlShip === sh) {
+        const alt = MISSION_SURFACE_Y - sh.y - this.halfLen(sh);
+        const i = dropZoneFor(m, this.zones, sh.x, alt);
+        if (i >= 0) {
+          const z = this.zones[i];
+          z.state = 'falling';
+          // a crash from here on resumes above this outpost (+1s)
+          this.missionCheckpoint = { x: z.x, y: MISSION_SURFACE_Y - 2600, phase: 'drop' };
+          this.checkpointTime = this.missionTime;
+          this.crates.push({
+            x: sh.x, y: sh.y + 10, vx: sh.velocity.x * 0.6, vy: Math.max(0, sh.velocity.y) * 0.5, zone: z, spin: 0,
+          });
+          vibrate([40]);
+        }
+      }
+      this.updateDropObjective();
+      if (this.zones.every((z) => z.state === 'delivered' || z.state === 'missed') && !this.crates.length) {
+        const got = this.zones.filter((z) => z.state === 'delivered').length;
+        this.finishMissionActivity(`${got}/${this.zones.length} SUPPLIES DELIVERED`, 'Checkpoint saved · now land at base');
+      }
+    } else if (this.missionPhase === 'land' && this.objective.name === m.zoneName && this.objective.controlShip === sh) {
       this.objective.y = MISSION_SURFACE_Y - this.halfLen(sh); // sprite may have loaded since
       if (Math.abs(sh.x - this.objective.x) < CAPTURE_HALF_PX && Math.abs(sh.y - this.objective.y) < CAPTURE_HALF_PX
         && sh.rotation > 220 && sh.rotation < 320) {
@@ -1511,8 +1593,8 @@ class Game {
         const tx = this.objective.x;
         const ty = this.objective.y;
         sh.removeEventListener('update');
-        sh.addEventListener('update', function settle(dt) {
-          if (this.landAt(tx, ty, dt)) {
+        sh.addEventListener('update', function settle(sdt) {
+          if (this.landAt(tx, ty, sdt)) {
             this.removeEventListener('update');
             game.onMissionTouchdown();
           }
@@ -1525,14 +1607,39 @@ class Game {
         this.descentAlerts = { 40: false, 30: false, 20: false };
         this.invertPromptTimer = 0;
       }
-    } else if (m.ascent && this.objective.name === m.ascentName && this.objective.controlShip === sh) {
-      if (Math.hypot(sh.x - this.objective.x, sh.y - this.objective.y) < 1000) {
-        this.objective.controlShip = null;
-        this.objective.text = '';
-        this.objective.type = 'animation';
-        this.won = true;
-      }
     }
+  }
+
+  // Mars supply crates: fall, drift with the wind, land in or out of the zone.
+  updateCrates(dt) {
+    const m = this.mission;
+    const g = 800 * m.gravity;
+    this.crates = this.crates.filter((c) => {
+      c.vy += g * dt;
+      c.vx += this.missionWind * 0.7 * dt;
+      c.vx -= c.vx * 0.5 * dt;
+      c.x += c.vx * dt;
+      c.y += c.vy * dt;
+      c.spin += c.vx * 0.002;
+      if (c.y < MISSION_SURFACE_Y - 14) return true;
+      const result = crateResult(m, c.zone.x, c.x);
+      c.zone.state = result;
+      this.fx.dustPuff(c.x, MISSION_SURFACE_Y - 4, 6);
+      if (result === 'delivered') {
+        this.checkpointText = 'SUPPLIES DELIVERED';
+        this.checkpointSub = '';
+        vibrate([60, 40, 120]);
+      } else {
+        this.penaltyMs += m.missPenaltyMs;
+        this.checkpointText = `CRATE MISSED · +${m.missPenaltyMs / 1000}s`;
+        this.checkpointSub = 'The wind carries it, so drop a little upwind';
+        vibrate([200]);
+      }
+      this.splitText = '';
+      this.checkpointTextTimer = 2200;
+      track('mission_crate', { result });
+      return false;
+    });
   }
 
   // A landing: save local bests and medal, submit normal runs to the global
@@ -1653,7 +1760,13 @@ class Game {
     // smooth camera follow, the same at any frame rate, never losing the
     // vehicle off the screen (see camera.js)
     if (this.catchCam && (performance.now() > this.catchCam.until || this.crashHold)) this.catchCam = null;
-    const focus = this.catchCam ? this.catchCam.target : this.ship;
+    let focus = this.catchCam ? this.catchCam.target : this.ship;
+    if (this.mission && !this.catchCam) {
+      // low over Moon/Mars ground: look a bit ahead, down at the surface
+      const alt = MISSION_SURFACE_Y - focus.y;
+      const lift = Math.max(0, Math.min(1, (1600 - alt) / 1200)) * window.innerHeight * 0.12;
+      if (lift > 0) focus = { x: focus.x, y: focus.y + lift, velocity: focus.velocity };
+    }
     const next = followCamera(this.Camera, focus, window.innerWidth, window.innerHeight, deltaTime, this.Camera.smoothing);
     this.Camera.x = next.x;
     this.Camera.y = next.y;
@@ -1993,6 +2106,22 @@ class Game {
     // Ghost (drawn first so the player's own ship is on top) {
     this.renderGhost();
     // }
+    // Moon tanker / Mars outposts and crates (behind the player's ship) {
+    if (this.mission) {
+      renderMissionObjects(ctx, {
+        mission: this.mission,
+        Camera: this.Camera,
+        W: window.innerWidth,
+        H: window.innerHeight,
+        now,
+        tanker: this.missionPhase === 'refuel' || this.tanker ? this.tanker : null,
+        dock: this.missionPhase === 'refuel' ? { progress: this.dockProgress, docked: this.docked } : null,
+        zones: this.zones,
+        baseShip: sprite('shipTop') || Images.shipTop,
+      });
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    // }
     // Landing target ring (behind the ships) {
     this.renderLandingRing();
     // }
@@ -2009,7 +2138,7 @@ class Game {
     if (this.mission) {
       // Mars dust storm in front of the ship
       renderMissionForeground(ctx, {
-        mission: this.mission, Camera: this.Camera, W: window.innerWidth, H: window.innerHeight, wind: this.missionWind, now,
+        mission: this.mission, Camera: this.Camera, W: window.innerWidth, H: window.innerHeight, wind: this.missionWind, now, crates: this.crates,
       });
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     } else {
@@ -2193,7 +2322,8 @@ class Game {
     if (this.checkpointTextTimer > 0 && !this.crashHold) {
       const a = Math.min(this.checkpointTextTimer / 500, 1);
       const age = 3000 - this.checkpointTextTimer;
-      const banner = this.checkpointText === 'BOOSTER CAUGHT' || this.checkpointText.startsWith('TOUCHDOWN');
+      const banner = this.checkpointText === 'BOOSTER CAUGHT' || this.checkpointText.startsWith('TOUCHDOWN')
+        || /REFUELED|DELIVERED/.test(this.checkpointText);
       const lines = [[this.checkpointText || 'Checkpoint saved!',
         font(banner ? hudPx(34, 28) : alertPx, 'bold'),
         banner ? `rgba(255, 215, 90, ${a})` : `rgba(0, 255, 136, ${a})`]];
@@ -2203,6 +2333,15 @@ class Game {
           this.splitAhead ? `rgba(120, 255, 160, ${a})` : `rgba(255, 150, 130, ${a})`]);
       }
       drawAlert(lines, W / 2, alertY, alertPulse(age), a);
+    }
+    // Moon fuel transfer
+    if (this.mission && this.missionPhase === 'refuel' && this.dockProgress > 0 && !this.crashHold) {
+      const pct = Math.floor(this.dockProgress * 100);
+      // below the ship: the tanker is above it
+      drawAlert([
+        [`FUEL TRANSFER ${pct}%`, font(alertPx, 'bold'), this.docked ? '#7dffb0' : '#ffcf7a'],
+        [this.docked ? 'Hold steady…' : 'Drifted off – match the tanker', font(bodyPx + 2, 'bold'), 'rgba(255,255,255,0.85)'],
+      ], W / 2, Math.max(alertY, H * 0.74), 1, 1);
     }
     // Starlink deploy counter
     if (this.objective.name === 'Starlink satellites' && this.starlinksDeployed > 0 && !this.crashHold) {

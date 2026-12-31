@@ -20,48 +20,61 @@ export const MISSIONS = [
   },
   {
     id: 'moon',
-    name: 'Moon Landing',
+    name: 'Moon Fuel Run',
     short: 'Moon',
     icon: '🌙',
-    desc: 'Land at the lunar south pole, then lift off back to orbit.',
+    desc: 'Dock with a tanker in lunar orbit to take on fuel, then deliver it to the south pole base.',
     lockedHint: 'Land on Earth once to unlock',
     unlockAfter: 'earth',
+    activity: 'refuel',
     // physics multipliers (see ship.js setPhysicsMods)
     gravity: 0.3,
-    drag: 0.35,
+    drag: 0.65, // settles instead of drifting forever (0.35 felt floaty and hard)
     air: 0, // no atmosphere: vacuum plume, no smoke
     wind: 0,
     start: {
-      x: -3200, y: -9000, rotation: 300, vx: 320, vy: 0,
+      x: -2700, y: -4000, rotation: 0, vx: 0, vy: 0,
     },
-    padX: 2600,
-    // After touchdown: climb to this point to finish.
-    ascent: { dx: 4200, y: -11000 },
-    touchdown: 'TOUCHDOWN ON THE MOON',
-    landText: 'Land at the south pole base',
-    ascentText: 'Lift off back to lunar orbit',
-    ascentName: 'lunar orbit',
+    // The tanker cruises right; dock under its belly and match its speed.
+    tanker: { x: -1300, y: -4600, vx: 55 },
+    dockOffsetY: 120, // dock point below the tanker's centre
+    dockRadius: 90, // how close counts as docked
+    dockMaxSpeed: 160, // max speed relative to the tanker while docked (px/s)
+    dockSeconds: 2.5, // hold this long to fill up
+    padX: 1400,
+    touchdown: 'FUEL DELIVERED',
+    landText: 'Deliver the fuel: land at the base',
+    activityText: 'Dock under the tanker and match its speed',
+    activityName: 'tanker',
     zoneName: 'landing zone',
   },
   {
     id: 'mars',
-    name: 'Mars Landing',
+    name: 'Mars Supply Drop',
     short: 'Mars',
     icon: '🔴',
-    desc: 'Fly through a dust storm and land at Jezero base. Watch the wind.',
+    desc: 'Fly low through a dust storm and drop supply crates on three outposts, then land at Jezero base.',
     lockedHint: 'Land on the Moon to unlock',
     unlockAfter: 'moon',
+    activity: 'drop',
     gravity: 0.55,
     drag: 0.7,
     air: 0.35, // thin air
     wind: 190, // peak gust, px/s² sideways
     start: {
-      x: 4200, y: -15000, rotation: 200, vx: -520, vy: 120,
+      x: 4800, y: -9000, rotation: 200, vx: -260, vy: 60,
     },
-    padX: -2400,
-    ascent: null, // one-way trip
+    // Outposts that want a crate. Fly low over one and a crate drops; it
+    // has to land inside the outpost's zone (wind pushes it).
+    zones: [2700, 450, -1900],
+    zoneHalf: 230, // crate must land within this of the outpost
+    dropHalf: 170, // ship must be within this, sideways, to drop
+    dropAlt: 700, // and below this altitude (world px; 200 px = 1 km)
+    missPenaltyMs: 2000,
+    padX: -4300,
     touchdown: 'TOUCHDOWN ON MARS',
     landText: 'Land at Jezero base',
+    activityName: 'outpost',
     zoneName: 'landing zone',
   },
 ];
@@ -226,4 +239,36 @@ export function windAt(mission, t) {
 export function hullExtent(rotation, halfLen, halfWid) {
   const r = (rotation * Math.PI) / 180;
   return Math.abs(Math.sin(r)) * halfLen + Math.abs(Math.cos(r)) * halfWid;
+}
+
+// ── Activities ──────────────────────────────────────────────────────────────
+
+// Moon refuel: where to hold the ship, under the tanker.
+export function dockPoint(mission, tanker) {
+  return { x: tanker.x, y: tanker.y + mission.dockOffsetY };
+}
+
+// Docked = close to the dock point and moving with the tanker.
+export function canDock(mission, tanker, ship) {
+  const p = dockPoint(mission, tanker);
+  const dist = Math.hypot(ship.x - p.x, ship.y - p.y);
+  const rel = Math.hypot(ship.vx - tanker.vx, ship.vy);
+  return { dist, rel, ok: dist < mission.dockRadius && rel < mission.dockMaxSpeed };
+}
+
+// Fuel transfer progress (0..1): fills while docked, drains slowly otherwise.
+export function stepDock(progress, docked, dt, mission) {
+  if (docked) return Math.min(1, progress + dt / mission.dockSeconds);
+  return Math.max(0, progress - dt * 0.6);
+}
+
+// Mars drop: index of the outpost a crate drops on now, or -1. `zones` is
+// [{ x, state }], `alt` the ship's height above the ground (world px).
+export function dropZoneFor(mission, zones, shipX, alt) {
+  if (!(alt < mission.dropAlt)) return -1;
+  return zones.findIndex((z) => z.state === 'pending' && Math.abs(shipX - z.x) < mission.dropHalf);
+}
+
+export function crateResult(mission, zoneX, crateX) {
+  return Math.abs(crateX - zoneX) < mission.zoneHalf ? 'delivered' : 'missed';
 }

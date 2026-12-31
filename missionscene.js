@@ -131,6 +131,7 @@ function renderGround(ctx, m, Camera, W, H, now) {
   for (let i = first; i <= last; i += 1) {
     const wx = i * cell + cellRand(i) * cell * 0.7;
     if (Math.abs(wx - m.padX) < PAD_HALF_WIDTH + 120) continue; // keep the pad clear
+    if ((m.zones || []).some((zx) => Math.abs(wx - zx) < (m.zoneHalf || 0) + 80)) continue; // and the outposts
     const sx = wx + Camera.x;
     const size = 18 + cellRand(i, 1) * 46;
     const depth = 8 + cellRand(i, 2) * 30;
@@ -229,12 +230,135 @@ export function renderMissionBackdrop(ctx, {
 // In front of the ships: Mars dust.
 let lastDustAt = 0;
 export function renderMissionForeground(ctx, {
-  mission, Camera, W, H, wind, now,
+  mission, Camera, W, H, wind, now, crates,
 }) {
+  (crates || []).forEach((c) => renderCrate(ctx, c, Camera));
   if (mission.id !== 'mars') return;
   const deltaTime = lastDustAt ? Math.min(0.05, (now - lastDustAt) / 1000) : 0;
   lastDustAt = now;
   renderDust(ctx, W, H, wind, deltaTime, MISSION_SURFACE_Y + Camera.y);
+}
+
+// ── Activity objects: Moon tanker, Mars outposts and crates ──────────────────
+const TANKER_TYPE = {
+  id: 'tanker', len: 1.7, wid: 1.25, tint: 'rgba(235, 240, 255, 0.45)', band: '#7fe3ff',
+};
+
+function renderTanker(ctx, tanker, dock, mission, Camera, baseShip, now) {
+  const img = shipTypeSprite(baseShip, TANKER_TYPE);
+  const x = tanker.x + Camera.x;
+  const y = tanker.y + Camera.y;
+  const w = img?.naturalWidth || img?.width;
+  const h = img?.naturalHeight || img?.height;
+  if (w && h) ctx.drawImage(img, x - w / 2, y - h / 2);
+  // label
+  ctx.font = 'bold 14px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(190, 240, 255, 0.85)';
+  ctx.fillText('TANKER', x, y - (h || 90) / 2 - 10);
+  if (!dock) return;
+  // dock ring under the belly, with the fuel transfer as an arc
+  const dx = x;
+  const dy = y + mission.dockOffsetY;
+  const r = mission.dockRadius;
+  const pulse = 0.6 + 0.4 * Math.sin(now / 180);
+  ctx.lineWidth = 3;
+  ctx.setLineDash([10, 8]);
+  ctx.strokeStyle = dock.docked ? 'rgba(80, 255, 140, 0.9)' : `rgba(127, 227, 255, ${0.55 + 0.35 * pulse})`;
+  ctx.beginPath();
+  ctx.arc(dx, dy, r, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // fuel hose from the tanker to the ring
+  ctx.strokeStyle = 'rgba(200, 220, 235, 0.6)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(dx, y + (h || 90) * 0.35);
+  ctx.lineTo(dx, dy - r);
+  ctx.stroke();
+  if (dock.progress > 0) {
+    ctx.strokeStyle = 'rgba(80, 255, 140, 0.95)';
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.arc(dx, dy, r + 8, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * dock.progress);
+    ctx.stroke();
+  }
+}
+
+const ZONE_COLOURS = {
+  pending: ['rgba(255, 215, 90, 0.95)', 'rgba(255, 215, 90, 0.18)'],
+  falling: ['rgba(255, 215, 90, 0.95)', 'rgba(255, 215, 90, 0.28)'],
+  delivered: ['rgba(90, 255, 140, 0.95)', 'rgba(90, 255, 140, 0.2)'],
+  missed: ['rgba(255, 110, 90, 0.9)', 'rgba(255, 110, 90, 0.15)'],
+};
+
+function renderOutpost(ctx, z, mission, Camera, now) {
+  const x = z.x + Camera.x;
+  const y = MISSION_SURFACE_Y + Camera.y;
+  const half = mission.zoneHalf;
+  const [line, fill] = ZONE_COLOURS[z.state] || ZONE_COLOURS.pending;
+  // drop zone on the ground
+  ctx.fillStyle = fill;
+  ctx.fillRect(x - half, y - 4, half * 2, 8);
+  ctx.strokeStyle = line;
+  ctx.lineWidth = 3;
+  [-1, 1].forEach((s) => {
+    ctx.beginPath();
+    ctx.moveTo(x + s * half, y - 26);
+    ctx.lineTo(x + s * half, y);
+    ctx.stroke();
+  });
+  // outpost: small hab and antenna
+  ctx.fillStyle = '#e8d6c4';
+  ctx.beginPath();
+  ctx.arc(x, y, 26, Math.PI, 0);
+  ctx.fill();
+  ctx.fillStyle = '#6f6a66';
+  ctx.fillRect(x + 30, y - 44, 3, 44);
+  const blink = z.state === 'pending' && Math.floor(now / 400) % 2 === 0;
+  ctx.fillStyle = blink ? line : 'rgba(255,255,255,0.4)';
+  ctx.beginPath();
+  ctx.arc(x + 31.5, y - 46, 4, 0, Math.PI * 2);
+  ctx.fill();
+  // status mark above
+  ctx.font = 'bold 18px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = line;
+  const mark = { pending: 'DROP HERE', falling: '…', delivered: '✓', missed: '✗' }[z.state] || '';
+  ctx.fillText(mark, x, y - 58);
+}
+
+function renderCrate(ctx, c, Camera) {
+  const x = c.x + Camera.x;
+  const y = c.y + Camera.y;
+  // parachute (thin air, so a big one)
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+  ctx.beginPath();
+  ctx.arc(x, y - 34, 20, Math.PI, 0);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x - 20, y - 34); ctx.lineTo(x - 7, y - 8);
+  ctx.moveTo(x + 20, y - 34); ctx.lineTo(x + 7, y - 8);
+  ctx.stroke();
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(Math.max(-0.4, Math.min(0.4, c.spin)));
+  ctx.fillStyle = '#b0773e';
+  ctx.fillRect(-11, -11, 22, 22);
+  ctx.strokeStyle = '#ff9a3c';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(-11, -11, 22, 22);
+  ctx.restore();
+}
+
+// Activity objects, drawn behind the player's ship (crates go in front, see above).
+export function renderMissionObjects(ctx, {
+  mission, Camera, now, tanker, dock, zones, baseShip,
+}) {
+  if (tanker) renderTanker(ctx, tanker, dock, mission, Camera, baseShip, now);
+  (zones || []).forEach((z) => renderOutpost(ctx, z, mission, Camera, now));
 }
 
 // ── Ship-type sprites ────────────────────────────────────────────────────────

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   MISSIONS, SHIP_TYPES, missionById, isMissionUnlocked, isShipUnlocked, recordCleared, clearedMissions,
   missionBest, recordMissionTime, selectedShipType, selectShipType, nextMission, windAt, hullExtent,
+  dockPoint, canDock, stepDock, dropZoneFor, crateResult,
 } from '../missions.js';
 import { crashReason } from '../crash.js';
 
@@ -78,8 +79,10 @@ test('every mission and ship has what the game reads', () => {
   MISSIONS.filter((m) => m.id !== 'earth').forEach((m) => {
     ['gravity', 'drag', 'air', 'padX'].forEach((k) => assert.ok(Number.isFinite(m[k]), `${m.id}.${k}`));
     assert.ok(m.start && Number.isFinite(m.start.y) && m.start.y < -5000, `${m.id} starts high`);
-    assert.ok(m.zoneName && m.landText && m.touchdown);
-    if (m.ascent) assert.ok(m.ascentName && m.ascentText && m.ascent.y < -5000);
+    assert.ok(m.zoneName && m.landText && m.touchdown && m.activityName);
+    assert.ok(['refuel', 'drop'].includes(m.activity), `${m.id} has a new activity`);
+    if (m.activity === 'refuel') ['dockOffsetY', 'dockRadius', 'dockMaxSpeed', 'dockSeconds'].forEach((k) => assert.ok(m[k] > 0, k));
+    if (m.activity === 'drop') assert.ok(m.zones.length >= 3 && m.zoneHalf > 0 && m.dropAlt > 0);
   });
   SHIP_TYPES.forEach((t) => {
     ['thrust', 'turn', 'len', 'wid'].forEach((k) => assert.ok(t[k] > 0, `${t.id}.${k}`));
@@ -106,4 +109,31 @@ test('crash reasons name the landing zone on Moon/Mars', () => {
   assert.equal(crashReason({ phase: 'landing zone', target, ship: { x: 2600 + 600, y: 140, rotation: 270 } }), 'Missed the landing zone by 3.0 km');
   assert.equal(crashReason({ phase: 'landing zone', target, ship: { x: 2600, y: 140, rotation: 270 } }), 'Came in too fast to land');
   assert.equal(crashReason({ phase: 'landing pad', target, ship: { x: 2600, y: 140, rotation: 270 } }), 'Came in too fast to catch');
+});
+
+test('Moon refuel: dock close to the tanker and match its speed', () => {
+  const m = missionById('moon');
+  const tanker = { x: 100, y: -6000, vx: 55 };
+  const p = dockPoint(m, tanker);
+  assert.deepEqual(p, { x: 100, y: -6000 + m.dockOffsetY });
+  assert.equal(canDock(m, tanker, { x: p.x + 20, y: p.y, vx: 60, vy: 0 }).ok, true);
+  assert.equal(canDock(m, tanker, { x: p.x + 20, y: p.y, vx: 400, vy: 0 }).ok, false, 'too fast');
+  assert.equal(canDock(m, tanker, { x: p.x + 300, y: p.y, vx: 55, vy: 0 }).ok, false, 'too far');
+  let prog = 0;
+  for (let i = 0; i < 60; i += 1) prog = stepDock(prog, true, 1 / 60, m);
+  assert.ok(Math.abs(prog - 1 / m.dockSeconds) < 1e-9);
+  assert.ok(stepDock(prog, false, 0.1, m) < prog, 'drains when you drift off');
+  assert.equal(stepDock(0.99, true, 1, m), 1);
+});
+
+test('Mars drop: low over a pending outpost drops; crate must land in the zone', () => {
+  const m = missionById('mars');
+  const zones = m.zones.map((x) => ({ x, state: 'pending' }));
+  assert.equal(dropZoneFor(m, zones, m.zones[1] + 50, m.dropAlt - 10), 1);
+  assert.equal(dropZoneFor(m, zones, m.zones[1] + 50, m.dropAlt + 10), -1, 'too high');
+  assert.equal(dropZoneFor(m, zones, m.zones[1] + m.dropHalf + 5, 100), -1, 'not over it');
+  zones[1].state = 'falling';
+  assert.equal(dropZoneFor(m, zones, m.zones[1], 100), -1, 'one crate per outpost');
+  assert.equal(crateResult(m, 0, m.zoneHalf - 1), 'delivered');
+  assert.equal(crateResult(m, 0, -(m.zoneHalf + 1)), 'missed');
 });
